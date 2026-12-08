@@ -3,7 +3,7 @@
 // through this app's Persetujuan inbox.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, login, getDb, nav, addBySearch, closeModals, asUser } = require('./helpers');
+const { SHOTS, login, getDb, nav, addBySearch, closeModals, asUser, openApp, editDb } = require('./helpers');
 
 async function sitiDebtSale(page, extra = {}) {
   const db = await getDb(page);
@@ -80,7 +80,9 @@ test('manager rejects a remote request with a note; the kasir sees it and nothin
   expect((await getDb(page)).sales.length).toBe(before);
 });
 
-test('owner/manager selling on credit need no extra step; manager never sees cost', async ({ page }) => {
+test('owner/manager selling on credit need no extra step; manager never sees cost (the owner\'s setting off)', async ({ page }) => {
+  await openApp(page);
+  await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   await login(page, 'Jihan', '2222');
   await expect(page.locator('#tb-role')).toHaveText('');
   await expect(page.locator('#tb-appr')).toBeVisible();

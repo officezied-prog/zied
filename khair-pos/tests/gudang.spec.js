@@ -3,7 +3,7 @@
 const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
-const { rp, SHOTS, jktToday, login, typePin, getDb, productByName, nav, closeModals, photoFile, asUser, editDb, pickCarrier, CARRIER, switchUser } = require('./helpers');
+const { rp, SHOTS, jktToday, login, typePin, getDb, productByName, nav, closeModals, photoFile, asUser, editDb, pickCarrier, CARRIER, switchUser, openApp } = require('./helpers');
 
 const NF = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 });
 const NFQ = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 3 });
@@ -256,6 +256,7 @@ test('owner opname: blind count, draft survives reload, applies immediately and 
 // v40 (owner 2026-10-12: «المدير هو من يقوم بالتغيير ويصل مجرد إعلام فقط للمالك»): a cashier's count goes to the MANAGER, who
 // approves the whole table; the manager's own count and single-product fixes apply at once — the owner only gets notices.
 test('cashier opname → the manager approves (no cost shown); approved diff is added to the CURRENT stock; the owner is only told', async ({ page }) => {
+  await openApp(page); await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   await login(page, 'Jihan', '2222', '', { stay: true });
   const db0 = await getDb(page), kha = productByName(db0, /Kurma Khalas/), kis = productByName(db0, /Kismis/);
   await openGudang(page);

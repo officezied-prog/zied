@@ -1,7 +1,7 @@
 // v12 Repacking in the shop: bulk → small packs, yield / loss / pack cost; product form fields; stock card rows.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, jktToday, login, getDb, productByName, nav, asUser, pick } = require('./helpers');
+const { SHOTS, jktToday, login, getDb, productByName, nav, asUser, pick, openApp, editDb } = require('./helpers');
 
 const fq = n => new Intl.NumberFormat('id-ID', { maximumFractionDigits: 3 }).format(n);
 async function openRepack(page) {
@@ -96,6 +96,7 @@ test('owner: type to find the bulk, its packs (same kind, no oils), 5 kg → 10 
 });
 
 test('manager: no costs shown; too much bulk / less than one pack refused; the same pack cannot start twice; confirm; a cashier cannot confirm', async ({ page }) => {
+  await openApp(page); await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   await login(page, 'Jihan', '2222', '', { stay: true });
   const db0 = await getDb(page);
   const bulk = productByName(db0, /Kacang Mete Curah/), pack = productByName(db0, /Kacang Mete Arab/);

@@ -6,7 +6,7 @@
 //  2. The manager's note: "History of barang masuk only 30 days. We cannot search history barang masuk by supplier name or by range date,
 //     for example search history from 12 agustus 2025-12 oktober 2025" — any period, a supplier / note search, the total, CSV.
 const { test, expect } = require('@playwright/test');
-const { login, getDb, nav, pick, editDb, jktToday } = require('./helpers');
+const { login, getDb, nav, pick, editDb, jktToday, openApp } = require('./helpers');
 
 const GARAM = `
   const nid = () => (db.seq.product = Math.max(db.seq.product || 0, ...db.products.map(p => p.id)) + 1);
@@ -49,6 +49,7 @@ test('the wrong content is red with a one-tap fix; then 1 karung (25 kg) = 25 pc
 });
 
 test('a new pack: "1 kg" typed is converted to 0,04 karung; a content that does not match the name is refused with the right one', async ({ page }) => {
+  await openApp(page); await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   await login(page, 'Jihan', '2222', '', { stay: true });
   await editDb(page, GARAM + `db.products.find(p => p.sku === 'GH1').repack_from = 0; db.products.find(p => p.sku === 'GH1').repack_qty = 0;`);
   await page.reload();

@@ -199,6 +199,13 @@ paying must be tapped (the v78 cash-instead-of-transfer mistake). (10) An expens
 once (`client_id`), the drawer shows it at once; `shared/err-guard.js` (KErr) shows a calm bar on an unexpected error and reports it
 (`report_error`, Aktivitas `app_error`). KWedge: typing that moves on to another box starts a new burst (a fast "50000" in Ongkir then
 "500000" in Dibayar was read as one scan and emptied Ongkir). Tests `tests/v81.spec.js`, `tests-kasir/v81.spec.js`, `worker/test/v81.test.js`.
+**v82 — the manager and the accountant see the purchase price (owner 3.9.1, server; owner 2026-12-08: «الثمن الأول تكلفة الشراء يمكن أن
+يراها المحاسب والمدير … المحاسب والمدير والمالك»):** `settings.akuntan_sees_cost` is ON by default (process.js DEFAULT_SETTINGS, the
+owner mock): product cost, margins, "Daftar harga modal", goods-in unit prices, the photo list's supplier prices, repack costs, Keuangan
+for the manager — profit stays the owner's. A database in use before v81 that stored "off" (the old default) is switched on ONCE by the
+last POS self-migration (only where pos_meta `schema:pos` ≥ 61, so a new / test database is untouched); the owner's later "off"
+(Pengaturan → "Akuntan & manajer boleh melihat harga beli") stays. Supplier returns' prices now follow `costOk()` (the manager too);
+the photo list reads a missing row as the default. Khair Kasir still never holds costs. Tests `worker/test/v82.test.js`.
 **History cleaned (2026-10-23; owner chose «ب»: the repo stays public and free):** every branch and the `android` tag were rewritten once
 (git-filter-repo `--sensitive-data-removal`): the owner's full name, the owner's and the manager's personal WhatsApp numbers, the bank
 account, the old notes' store-key hints, the cold stores' agreed rates and a supplier's name are gone from every old version; the owner's

@@ -5,7 +5,7 @@
 //      correct the selling price; the invoice cost is shown to the owner only.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, login, getDb, nav, asUser, jktToday } = require('./helpers');
+const { SHOTS, login, getDb, nav, asUser, jktToday, openApp, editDb } = require('./helpers');
 
 const LINES = [{ name: 'Kantong plastik besar', qty: 12, unit_price: 5000 }, { name: 'Lakban coklat', qty: 5, unit_price: 5000 }];
 
@@ -93,6 +93,7 @@ test('cashier expense with invoice differences → owner inbox line by line → 
 });
 
 test('a cashier\'s new product at goods-in: "Baru — dicek" in Products; the manager confirms with a corrected price (no cost shown to her)', async ({ page }) => {
+  await openApp(page); await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   await login(page, 'Pemilik', '1234', '', { stay: true }); // the owner's inbox (v36: the owner no longer sells, so ask for him explicitly)
   const r = await asUser(page, 'Siti', '1111', 'save_product', { name: 'Siwak Arak Premium', category: 'Perlengkapan Ibadah', size: 'isi 12', unit: 'pak', retail_price: 120000, cost_price: 95000, from_goods_in: true });
   expect(r.review_request_id).toBeTruthy();
