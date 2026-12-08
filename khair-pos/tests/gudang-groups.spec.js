@@ -1,7 +1,7 @@
 // v12 Gudang "Daftar stok" grouped by category / supplier / expiry band / sales speed (ABC) / packaging, with subtotals.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, jktToday, login, getDb, productByName, nav } = require('./helpers');
+const { SHOTS, jktToday, login, getDb, productByName, nav, openApp, editDb } = require('./helpers');
 
 const NF = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 });
 const rp = n => 'Rp ' + NF.format(Math.round(n));
@@ -41,6 +41,7 @@ test('group by category: one section per category with items, units and value su
 });
 
 test('group by packaging, supplier, expiry band and ABC; the manager sees no cost subtotal', async ({ page }) => {
+  await openApp(page); await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   await login(page, 'Jihan', '2222', '', { stay: true });
   await openList(page);
   const db = await getDb(page);

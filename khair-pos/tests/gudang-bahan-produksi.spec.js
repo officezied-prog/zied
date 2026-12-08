@@ -224,6 +224,7 @@ test('Produksi stok: the range with its sources / results / materials, open + ca
 
 test('manager: no Impor; the bulk cost and the cost per pack only with the owner\'s cost setting; the accountant sees the two tabs only', async ({ page }) => {
   await openApp(page);
+  await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   await addAkuntan(page);
   await enterKey(page);
   await staffSession(page, 'Jihan', '2222');

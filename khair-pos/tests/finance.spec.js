@@ -185,6 +185,7 @@ test('the accountant sees Keuangan (costs hidden unless the owner allows them, n
 });
 
 test('the manager without the cost setting has no Keuangan (and the server refuses); with it she has', async ({ page }) => {
+  await openApp(page); await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   await login(page, 'Jihan', '2222', '', { stay: true });
   await expect(page.locator('#nav [data-view="finance"]')).toHaveCount(0);
   expect(await page.evaluate(() => VIEWS.filter(v => viewAllowed(v)).map(v => v.id))).not.toContain('finance'); // nor in "Lainnya"

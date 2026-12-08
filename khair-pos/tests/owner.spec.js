@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { rp, pct, jktToday, login, getDb, productByName, nav, addBySearch, checkoutSkip, closeModals, photoFile, asUser, loginKasirRedirect, pickCarrier, CARRIER, editDb, switchUser } = require('./helpers');
+const { rp, pct, jktToday, login, getDb, productByName, nav, addBySearch, checkoutSkip, closeModals, photoFile, asUser, loginKasirRedirect, pickCarrier, CARRIER, editDb, switchUser, openApp } = require('./helpers');
 
 test('owner voids a sale from history: status void, stock restored, debt reversed', async ({ page }) => {
   await login(page);
@@ -40,6 +40,7 @@ test('owner voids a sale from history: status void, stock restored, debt reverse
 });
 
 test('purchase (barang masuk) updates stock and weighted average cost; stock adjustment is excluded from purchase totals', async ({ page }) => {
+  await openApp(page); await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   await login(page, 'Jihan', '2222'); // goods-in is the manager's job; the owner only watches
   const p = productByName(await getDb(page), /Medjool/);
   await nav(page, 'purchases');

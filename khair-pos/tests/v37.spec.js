@@ -169,6 +169,7 @@ test('a full count (≥ 90 % of active products) by the owner resets the clock; 
 
 test('daily report: today\'s goods-in notes with lines, qty received, stock now; corrections of the day; cost only for the owner', async ({ page }) => {
   await openApp(page);
+  await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner switched it off
   const { no, p1, p2 } = await goodsInAndFix(page);
   await login(page, 'Pemilik', '1234', '', { stay: true });
   await nav(page, 'reports');

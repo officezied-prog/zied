@@ -32,8 +32,14 @@ test('"Daftar harga modal": cost, last goods-in price and margin; a product with
   await page.check('#hm-zero');
   await expect(page.locator('#hm-table tbody tr')).toHaveCount(1);
   await H.closeModals(page);
-  // the manager sees no cost list while the owner keeps costs to himself
+  // v82 (owner 2026-12-08): the manager sees the cost list too (the setting is on by default) …
   await H.switchUser(page, 'Jihan', '2222');
+  await H.nav(page, 'products');
+  await expect(page.locator('#hm-open')).toBeVisible();
+  // … and none once the owner keeps costs to himself
+  await H.editDb(page, 'db.settings.akuntan_sees_cost = false;');
+  await page.reload();
+  await expect(page.locator('#app')).toBeVisible();
   await H.nav(page, 'products');
   await expect(page.locator('#hm-open')).toHaveCount(0);
 });
