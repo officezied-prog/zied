@@ -503,7 +503,8 @@ const MockServer = (() => {
     const o = JSON.parse(JSON.stringify(r)); delete o.id;
     if (typeof o.lines === 'string') { try { o.lines = JSON.parse(o.lines); } catch (e) { o.lines = []; } }
     if (role === 'kasir' && o.kind === 'pemasok') return null;
-    if (role !== 'owner' && o.kind === 'pemasok') { delete o.value; delete o.refund; (o.lines || []).forEach(l => { delete l.unit_price; delete l.value; }); }
+    const costOk = role === 'owner' || (['akuntan', 'manager'].includes(role) && ((load() || {}).settings || {}).akuntan_sees_cost === true); // v82: as the server (costOk)
+    if (!costOk && o.kind === 'pemasok') { delete o.value; delete o.refund; (o.lines || []).forEach(l => { delete l.unit_price; delete l.value; }); }
     return o;
   }
   /* devices (v11): written only when something changed or every 10 minutes */
@@ -3413,7 +3414,7 @@ const MockServer = (() => {
     ];
     return {
       users, products, customers, sales, items, payments, purchases, approvals: [], photos, expenses, shifts, cash_moves,
-      settings: { store_name: 'Khair Mart', address: 'Jl. Raya Condet No. 27, Balekambang, Kramat Jati, Jakarta Timur', phone: '0812-8000-2700', receipt_footer: 'Terima kasih, semoga berkah!\nBarang yang sudah dibeli tidak dapat ditukar.', paper: '58', survey_questions: DEFAULT_SURVEY.slice(), survey_auto: true, survey_voice: true, wa_shop_number: '', exit_photo_min_total: 1000000, exit_photo_min_qty: 20, require_purchase_photo: true, require_shift: true },
+      settings: { store_name: 'Khair Mart', address: 'Jl. Raya Condet No. 27, Balekambang, Kramat Jati, Jakarta Timur', phone: '0812-8000-2700', receipt_footer: 'Terima kasih, semoga berkah!\nBarang yang sudah dibeli tidak dapat ditukar.', paper: '58', survey_questions: DEFAULT_SURVEY.slice(), survey_auto: true, survey_voice: true, wa_shop_number: '', exit_photo_min_total: 1000000, exit_photo_min_qty: 20, require_purchase_photo: true, require_shift: true, akuntan_sees_cost: true },
       seq: { product: products.length, customer: customers.length, sale: seqSale, payment: seqPay, purchase: seqPur, photo: seqPh, approval: 0, expense: seqExp, shift: seqSh, move: seqMv }
     };
   }

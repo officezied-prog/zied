@@ -44,6 +44,7 @@ const seedRequest = (db, o) => insert(db, 'pos_approvals', Object.assign({ reque
 
 test('v39 #1 the cashier repacks directly: stock moves at once, recorded, and the owner + manager + accountant get the full record', async () => {
   const db = seed(), a = sqliteAdapter(db);
+  insert(db, 'pos_settings', { skey: 'akuntan_sees_cost', svalue: 'false' }); // v82: on by default — here the owner switched it off
   const r = await call(a, 'repack', SITI, { client_id: 'c-1', to_product_id: 2, to_qty: 18, from_qty: 10, packaging_cost: 9000, exp_date: '2027-03-01', note: 'pagi' });
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(stockOf(a, 1), 10);

@@ -81,6 +81,7 @@ test('accountant: Products is read-only but can ADD a new product; editing an ex
 
 test('owner allows purchase prices for the accountant; profit stays hidden; invoice due days saved', async ({ page }) => {
   await addAkuntan(page);
+  await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v82: on by default — here the owner had switched it off
   const from = await page.evaluate(() => addDays(today(), -30)), to = await page.evaluate(() => today());
   let g = await asUser(page, 'Lestari', '5555', 'get_sales', { from, to });
   expect(g.purchases.length).toBeGreaterThan(0);

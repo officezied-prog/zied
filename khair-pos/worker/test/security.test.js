@@ -160,6 +160,7 @@ test('a sales rep gets no POS bootstrap; a cashier\'s settings carry no cold-sto
 
 test('a manager\'s notices hide cost prices and margins unless the owner lets her see costs', async () => {
   const db = seed(), e = env(db);
+  insert(db, 'pos_settings', { skey: 'akuntan_sees_cost', svalue: 'false' }); // v82: on by default — the owner switched it off
   insert(db, 'pos_activity', { act_id: 'AC1', at: new Date().toISOString(), act_date: DAY, user: 'Siti', role: 'kasir', kind: 'notifikasi', ref: 'owner,manager',
     summary: 'Permintaan ubah harga oleh Siti: Kurma cost_price 150000→160000 | laba 12% → 8% (Rp 20000 → Rp 15000)', amount: 0, level: 'info' });
   const m = await post(e, 'khair-pos', as('Jihan', '2222', 'bootstrap'));
@@ -177,6 +178,10 @@ test('the photo list is for the owner, manager and accountant; supplier unit pri
   assert.equal(k.body.error, 'FORBIDDEN');
   const r = await post(e, 'khair-pos-photo', as('Rani', '3333', 'list_photos', { from: DAY, to: DAY }));
   assert.equal(r.body.error, 'FORBIDDEN');
+  const m0 = await post(e, 'khair-pos-photo', as('Jihan', '2222', 'list_photos', { from: DAY, to: DAY }));
+  assert.equal(m0.body.ok, true, JSON.stringify(m0.body));
+  assert.equal(m0.body.photos[0].extracted.items[0].unit_price, 140000, 'v82: nothing stored = on by default');
+  insert(db, 'pos_settings', { skey: 'akuntan_sees_cost', svalue: 'false' }); // the owner switched it off
   const m = await post(e, 'khair-pos-photo', as('Jihan', '2222', 'list_photos', { from: DAY, to: DAY }));
   assert.equal(m.body.ok, true, JSON.stringify(m.body));
   assert.equal(m.body.photos[0].extracted.items[0].unit_price, undefined);

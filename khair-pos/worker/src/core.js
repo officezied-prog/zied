@@ -108,6 +108,12 @@ export const POS_MIGRATIONS = [
   'ALTER TABLE pos_products ADD COLUMN kasir_hide INTEGER',
   'ALTER TABLE pos_sales ADD COLUMN extra_fee REAL',
   'ALTER TABLE pos_sales ADD COLUMN extra_fee_note TEXT',
+  // v82 (owner 2026-12-08: the manager and the accountant see the purchase price): settings.akuntan_sees_cost is on by default now;
+  // a stored "off" (saved before, when off was the default) is switched on ONCE, in a database already in use before v81 (its
+  // 'schema:pos' count, written at the end of the request, still holds the 61+ statements it had): a new database — every test
+  // database — reaches this statement with 0 or 40 and is left alone. The owner can switch it off again in Pengaturan (a statement
+  // of this list runs once; the write raises the settings' cache version like any write).
+  "UPDATE pos_settings SET svalue = 'true' WHERE skey = 'akuntan_sees_cost' AND (SELECT v FROM pos_meta WHERE k = 'schema:pos') >= 61",
 ];
 export async function ensurePosSchema(adapter) {
   let known = false;

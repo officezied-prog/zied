@@ -256,7 +256,9 @@ const DEFAULT_SETTINGS = {
   require_device_location: false,
   bank_accounts: [],
   invoice_due_days: 14,
-  akuntan_sees_cost: false,
+  // v82 (owner 2026-12-08: «الثمن الأول تكلفة الشراء يمكن أن يراها المحاسب والمدير»): the manager and the accountant see the purchase
+  // price by default (profit stays the owner's); the owner can still switch it off in Pengaturan
+  akuntan_sees_cost: true,
   // v50: the packaging materials list (name + price per piece) the manager keeps; a pack's materials are chosen from it
   repack_materials: [],
   // v56 (owner 2026-10-15: «الموردون يمكن للمحاسب والمدير إضافة المورد جديد مع الاسم اسم الشركة اسم المكان المهنة المواد التي يقدمها»): the
@@ -595,7 +597,8 @@ function returnOut(r) {
   const o = clean(r);
   if (typeof o.lines === 'string') { try { o.lines = JSON.parse(o.lines); } catch (e) { o.lines = []; } }
   if (role === 'kasir' && o.kind === 'pemasok') return null;
-  if (role !== 'owner' && !(role === 'akuntan' && readSettings().akuntan_sees_cost === true) && o.kind === 'pemasok') { delete o.value; delete o.refund; (o.lines || []).forEach(function (l) { delete l.unit_price; delete l.value; }); }
+  // v82: the manager too (as everywhere else) sees a supplier return's prices when the owner lets them see costs
+  if (!costOk() && o.kind === 'pemasok') { delete o.value; delete o.refund; (o.lines || []).forEach(function (l) { delete l.unit_price; delete l.value; }); }
   return o;
 }
 function isEmail(v) { return /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[a-z]{2,}$/i.test(v) && v.length <= 120; }

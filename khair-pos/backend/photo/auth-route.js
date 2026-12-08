@@ -24,7 +24,9 @@ if (req.action === 'list_photos') {
   // setting (akuntan_sees_cost), as everywhere else.
   if (['owner', 'manager', 'akuntan'].indexOf(me.role) < 0) return fail('FORBIDDEN', 'Hanya pemilik, manajer, atau akuntan');
   if (req.from === '9999-12-31') return fail('INVALID', 'Rentang tanggal tidak valid');
-  const seesCost = me.role === 'owner' || rows('Get Settings').some(function (r) { return r.skey === 'akuntan_sees_cost' && String(r.svalue) === 'true'; });
+  // v82: on unless the owner switched it off (no stored row = the default, on); the last stored row wins, as in readSettings
+  const akRows = rows('Get Settings').filter(function (r) { return r.skey === 'akuntan_sees_cost'; });
+  const seesCost = me.role === 'owner' || !akRows.length || String(akRows[akRows.length - 1].svalue) === 'true';
   const photos = rows('Get Photos Range').map(function (p) {
     let ex = {};
     try { ex = JSON.parse(p.extracted || '{}'); } catch (e) { ex = {}; }

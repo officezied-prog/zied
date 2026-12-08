@@ -862,3 +862,11 @@ Worker (activity line by "Sistem", kind `kas`).
   `warn` + activity kind `atur_kemas`) that a pack must be set up; nothing else changes. `NOT_FOUND` (no such bulk), `INVALID` (no pack name).
 - `save_purchase`: a line without a price (`cost_price` 0) keeps the product's cost price (it used to average it towards 0); a priced line
   still gives the weighted average with the stock on hand.
+
+## The manager and the accountant see purchase prices by default (v82, 2026-12-08)
+
+- `settings.akuntan_sees_cost` defaults to `true`: whoever has `costOk()` (the owner; the manager and the accountant unless the owner
+  switched it off with `save_settings { akuntan_sees_cost: false }`) gets `cost_price` / `total_cost` on products, goods-in, repacks,
+  supplier returns (`list_returns`: `value`, `refund`, line `unit_price` — the manager too now) and the photo list's supplier prices.
+  `profit` / `line_profit` stay the owner's. A cashier never gets costs.
+- An older database that stored `false` is switched to `true` once by the last POS self-migration; a later `false` stays.

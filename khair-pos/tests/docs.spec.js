@@ -1,7 +1,7 @@
 // v17 A4 documents (shared/docs.js): faktur, surat jalan, penawaran, tanda terima barang, rekap tagihan.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, login, getDb, nav, addBySearch, checkoutSkip, editDb, rp, closeModals } = require('./helpers');
+const { SHOTS, login, getDb, nav, addBySearch, checkoutSkip, editDb, rp, closeModals, openApp, enterKey, staffSession } = require('./helpers');
 
 const stubPrint = page => page.evaluate(() => { window.__printed = 0; window.print = () => { window.__printed++; }; });
 const printed = page => page.evaluate(() => window.__printed);
@@ -97,8 +97,13 @@ test('manager: Tanda terima barang (v59: with the note\'s prices and total, see 
 // v59 (owner 2026-10-17: «لا يظهر الإجمالي و يكتب مخفي لماذا اصلح هذا»): the note total — the supplier's invoice the manager types in —
 // shows for the manager and the accountant without that setting; the products' average cost and margins still follow it.
 test('manager: the real note total on screen and on the receipt, without the owner\'s purchase-price setting (never "disembunyikan", never Rp 0)', async ({ page }) => {
-  await login(page, 'Jihan', '2222', '', { stay: true });
-  expect((await getDb(page)).settings.akuntan_sees_cost).not.toBe(true);
+  // v82: the setting is on by default now — this test is about the note total WITHOUT it, so the owner has switched it off
+  await openApp(page);
+  await editDb(page, 'db.settings.akuntan_sees_cost = false;');
+  await enterKey(page);
+  await staffSession(page, 'Jihan', '2222');
+  await expect(page.locator('#app')).toBeVisible();
+  expect((await getDb(page)).settings.akuntan_sees_cost).toBe(false);
   await stubPrint(page);
   await nav(page, 'purchases');
   const row = page.locator('#pu-hist tbody tr').first();
