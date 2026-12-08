@@ -62,6 +62,7 @@ test('tap a loose product → the weight sheet at once: 250 g → the price; the
   await page.click('#ws-ok');
   await page.click('#btn-pay'); // (the cart sheet is open: its own pay button)
   await expect(page.locator('#pay')).toBeVisible();
+  await page.click('#pm-tunai');
   await page.click('#pay-ok');
   await expect(page.locator('#rc-modal #receipt')).toContainText('Cokelat Curah Lezzo');
   const db = await H.getDb(page);

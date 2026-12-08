@@ -38,6 +38,7 @@ for (const [label, vp] of [['phone', H.PHONE], ['tablet', H.TABLET]]) {
       await s('06-survey');
       await page.click('#sv-save');
       await expect(page.locator('#survey')).toHaveCount(0);
+      await page.click('#pm-tunai'); // v81: the way of paying is tapped
       await page.click('[data-act="paid-set"] >> nth=2');
       await s('09-pay');
       await page.click('#pay-ok');

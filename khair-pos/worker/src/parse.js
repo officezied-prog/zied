@@ -33,6 +33,9 @@ export function parseRequest(body, headers) {
     pin_hash: String(body.pin_hash || ''),
     data: data,
     client_id: action === 'save_sale' && data.client_id ? String(data.client_id) : '__none__',
+    // v81 (staff 2026-12-08: «we enter an expense … after a refresh the same expense appears twice»): a resent expense / payment
+    exp_client: action === 'save_expense' && data.client_id ? String(data.client_id).slice(0, 60) : '__none__',
+    pay_client: action === 'receive_payment' && data.client_id ? String(data.client_id).slice(0, 60) : '__none__',
     // v57: set_transfer_bank on a sale reads that sale
     invoice_no: (['void_sale', 'request_void', 'decide_approval'].indexOf(action) >= 0 || (action === 'set_transfer_bank' && data.kind === 'sale')) && data.invoice_no ? String(data.invoice_no) : '__none__',
     from: salesFrom,

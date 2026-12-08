@@ -629,3 +629,12 @@ body.omon [data-act="cust-pay"],body.omon [data-act="sp-pay"],body.omon [data-ac
 .au-sheet td .rp{float:left}.au-sheet td .v{float:right}
 .au-sheet td.b{font-weight:700}.au-sheet td.c{text-align:center}.au-sheet td.r{text-align:right}
 .au-sheet td.hl{background:#ff0}.au-sheet td.red{color:#c00000}
+/* v81: which products Khair Kasir shows (owner / manager) */
+.ks-chip{min-height:30px;padding:0 10px;border-radius:999px;border:1px solid var(--border-d);background:var(--card);font-size:12.5px;font-weight:700;color:var(--muted);white-space:nowrap;cursor:pointer}
+.ks-chip.on{background:var(--brand-l);border-color:var(--brand);color:var(--brand-text)}
+/* v81: special price per line, extra cost box (POS) */
+.up-btn{border:1px dashed var(--border-d);background:transparent;border-radius:8px;padding:2px 7px;font-size:12.5px;font-weight:700;color:var(--muted);cursor:pointer;min-height:28px}
+.up-btn.special{border-style:solid;border-color:#F59E0B;background:#FFFBEB;color:#92400E}
+.feebox{margin:4px 0;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg,#F8FAFC)}
+.up-btn::after{content:" \270E"}
+#hm-table tr.hm-zero td{background:#FFF7ED}

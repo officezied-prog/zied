@@ -261,7 +261,7 @@
   }
 
   /* ---- the sale receipt (the apps' receipt object: invoice_no, sale_time, cashier, customer_name, lines, totals, method, parts …) ---- */
-  var R = { no: 'No', date: 'Tgl', cashier: 'Kasir', customer: 'Pelanggan', subtotal: 'Subtotal', disc: 'Diskon', mdisc: 'Diskon member', fee: 'Biaya kirim struk',
+  var R = { no: 'No', date: 'Tgl', cashier: 'Kasir', customer: 'Pelanggan', subtotal: 'Subtotal', disc: 'Diskon', mdisc: 'Diskon member', fee: 'Biaya kirim struk', extra: 'Biaya tambahan',
     promo: 'Kode promo', total: 'TOTAL', paid: 'Bayar', change: 'Kembalian', debt: 'Hutang', debt_total: 'Total hutang', approved: 'Disetujui', phone: 'Telp',
     pending: 'BELUM TERKIRIM', recorded: 'Transaksi direkam untuk layanan & keamanan', member: 'Member {no} - pembelian ke-{n}',
     pm: { tunai: 'Tunai', transfer: 'Transfer', qris: 'QRIS', kartu: 'Kartu', hutang: 'Hutang', campur: 'Campur' } };
@@ -293,10 +293,11 @@
       else { d.text(name); d.pair('  ' + (l.g ? l.g + ' g' : qty(l.qty) + ' x ' + N(l.unit_price)), tot); }
     });
     d.hr();
-    if (num(rc.discount)) d.pair(R.subtotal, N(rc.subtotal));
+    if (num(rc.discount) || num(rc.extra_fee)) d.pair(R.subtotal, N(rc.subtotal));
     if (num(rc.member_disc)) d.pair(R.mdisc + (rc.member && rc.member.pct ? ' ' + rc.member.pct + '%' : ''), '-' + N(rc.member_disc));
     if (num(rc.discount) - num(rc.member_disc) > 0) d.pair(R.disc, '-' + N(num(rc.discount) - num(rc.member_disc)));
     if (num(rc.send_fee)) d.pair(R.fee, N(rc.send_fee));
+    if (num(rc.extra_fee)) d.pair(String(rc.extra_fee_note || R.extra).slice(0, Math.max(8, d.cols - 12)), N(rc.extra_fee)); // v81: ongkir / bongkar … with its note
     if (rc.promo_code) d.pair(R.promo, rc.promo_code);
     d.bold(true).pair(R.total, 'Rp ' + N(rc.total)).bold(false);
     if ((rc.parts || []).length) (rc.parts || []).forEach(function (x) { d.pair(R.paid + ' ' + pm(x.m), N(x.a)); }); // a split: each part (no "Campur" line)

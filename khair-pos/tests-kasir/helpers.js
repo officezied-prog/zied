@@ -96,9 +96,11 @@ async function confirmQty(page, qty) {
 async function openCart(page) {
   if (await page.locator('#paybar-cart').isVisible()) { await page.click('#paybar-cart'); await expect(page.locator('#cart.open')).toBeVisible(); await page.waitForTimeout(250); }
 }
-async function pay(page) {
+/** v81: the payment window is step 2 and the way of paying is tapped (none is assumed); tests pay cash unless told otherwise. */
+async function pay(page, method = 'tunai') {
   if (await page.locator('#paybar-pay').isVisible()) await page.click('#paybar-pay'); else await page.click('#btn-pay');
   await expect(page.locator('#pay')).toBeVisible();
+  if (method) await page.click('#pm-' + method);
 }
 /** A real image (PNG of the current page) to feed the photo inputs. */
 async function photoFile(page, name = 'foto.png') {

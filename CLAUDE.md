@@ -184,6 +184,21 @@ the day claimed first (setting `audit_remind`), the result logged for the owner;
 (same secrets as Brad, not set yet), shares `brad_wa_cap` / the counter. Owner's Pengaturan: "WhatsApp akuntan" + panel "Pengingat
 WhatsApp audit harian" (`audit_wa`: status / "Daftarkan template ke Meta" / "Kirim tes ke WhatsApp saya", owner only). Setup:
 `worker/docs/whatsapp-setup.md`. Tests `worker/test/v79.test.js`, `tests/audit-harian.spec.js` (4th–5th).
+**v81 — the staff's cashier list (owner 3.9.0, kasir 1.13.0, server; staff 2026-12-08, "pak, for sistem kasir khair mart", owner:
+«أريد أن تصلح هذه الأشياء»):** (1) "Daftar harga modal" in Produk (whoever sees costs): cost, last goods-in price / date / supplier, margin,
+the products without a cost first, CSV; a goods-in line without a price no longer pulls the cost towards 0 (`save_purchase`). (2/3) Khair
+Kasir's Kemas ulang shows its steps and "Kemasan belum ada?" → `repack_setup_ask` (the manager and the owner are told; the manager sets
+the pack up, its cost = curah + bahan, in the owner app — Khair Kasir never holds costs). (4) Attendance camera: the face model is loaded
+and warmed up (`KFace.warm`) and the location asked for when the kiosk opens, reads at 224 every 120 ms, the check-in sends the average
+of two clear readings (fewer "tidak cocok"); a location the server accepted serves 10 min, a refusal asks afresh. (5) A special price per
+line (tap the line's price, both POS apps), below the system price = a discount under the usual limit. (6) "+ Biaya tambahan" (ongkir /
+bongkar muat / lainnya + note) on the bill, the receipt, the A4 invoice and the daily report (`extra_fee`, `extra_fee_note`). (7) The
+"Kasir" tick per product + "Menu kasir sesuai stok" (`set_kasir_show`, `kasir_hide`: never deleted, a barcode still sells it). (8) Every
+Rupiah box shows 100.000 while typing (`liveMoney`). (9) Khair Kasir: the payment window is step 2 and nothing is assumed — the way of
+paying must be tapped (the v78 cash-instead-of-transfer mistake). (10) An expense / payment / cash move resent by the outbox is recorded
+once (`client_id`), the drawer shows it at once; `shared/err-guard.js` (KErr) shows a calm bar on an unexpected error and reports it
+(`report_error`, Aktivitas `app_error`). KWedge: typing that moves on to another box starts a new burst (a fast "50000" in Ongkir then
+"500000" in Dibayar was read as one scan and emptied Ongkir). Tests `tests/v81.spec.js`, `tests-kasir/v81.spec.js`, `worker/test/v81.test.js`.
 **History cleaned (2026-10-23; owner chose «ب»: the repo stays public and free):** every branch and the `android` tag were rewritten once
 (git-filter-repo `--sensitive-data-removal`): the owner's full name, the owner's and the manager's personal WhatsApp numbers, the bank
 account, the old notes' store-key hints, the cold stores' agreed rates and a supplier's name are gone from every old version; the owner's

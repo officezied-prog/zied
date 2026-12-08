@@ -97,14 +97,17 @@ const MockServer = (() => {
     // (07 Oct) receipt sent by WhatsApp / e-mail: the first one per customer is free, later ones add receipt_send_fee
     if (data.send_receipt === true && !cust) throw E('INVALID', 'Simpan nomor HP pelanggan dulu untuk kirim struk');
     const sendFee = data.send_receipt === true ? receiptFee(db, cust) : 0;
-    const total = subtotal - discount + sendFee;
+    // v81 (as backend/process.js): an extra cost on the bill (ongkir …) with its note — not part of the discount
+    const extraFee = Math.max(0, int(data.extra_fee)), extraNote = String(data.extra_fee_note || '').trim().slice(0, 120);
+    if (extraFee > 0 && !extraNote) throw E('INVALID', 'Tulis keterangan biaya tambahan (mis. ongkir)');
+    const total = subtotal - discount + sendFee + extraFee;
     const total_cost = sum(lines, l => l.line_cost);
     const sp = split ? window.KPay.partsIn(data.payments, total) : null;
     if (sp && sp.error) throw E('INVALID', sp.error);
     const paid = sp ? sp.paid : Math.max(0, int(data.paid_amount));
     const debt = Math.max(0, total - paid);
     if (debt > 0 && !cust && !quote) throw E('INVALID', 'Hutang / bayar kurang wajib pilih pelanggan');
-    return { cust, lines, subtotal, discount, total, total_cost, paid, debt, method: sp ? sp.method : data.payment_method, parts: sp && sp.parts.length ? sp.parts : null, sale_date: isYmd(data.sale_date) ? data.sale_date : jktDate(), listTotal: sum(lines, l => l.list_total), sendFee };
+    return { cust, lines, subtotal, discount, total, total_cost, paid, debt, method: sp ? sp.method : data.payment_method, parts: sp && sp.parts.length ? sp.parts : null, sale_date: isYmd(data.sale_date) ? data.sale_date : jktDate(), listTotal: sum(lines, l => l.list_total), sendFee, extraFee, extraNote: extraFee > 0 ? extraNote : '' };
   }
   function receiptFee(db, cust) {
     const v = db.settings.receipt_send_fee;
@@ -666,7 +669,7 @@ const MockServer = (() => {
     tiers.forEach(t => { const f = num(t && t.from), q = num(t && t.pct); if (f >= 1 && f <= n && q > 0 && q <= 50 && q > pct) pct = q; });
     return { pct, purchase_no: n, member_no: str(c.member_no) };
   }
-  const discountOf = P => { const amount = Math.max(0, P.listTotal - (P.total - (P.sendFee || 0))); return { amount, pct: P.listTotal > 0 ? Math.round(amount / P.listTotal * 1000) / 10 : 0 }; };
+  const discountOf = P => { const amount = Math.max(0, P.listTotal - (P.total - (P.sendFee || 0) - (P.extraFee || 0))); return { amount, pct: P.listTotal > 0 ? Math.round(amount / P.listTotal * 1000) / 10 : 0 }; };
   const marginPct = (total, cost) => total > 0 ? Math.round((total - cost) / total * 1000) / 10 : 0;
   /** What a non-owner may see of an approval: no profit (discount), quantities only (purchase fix). */
   let viewer = ''; // v36: the current caller's name (set per request)
@@ -981,7 +984,7 @@ const MockServer = (() => {
         const sale = {
           id: nextId(db, 'sale'), invoice_no: invoiceNo(db, sale_date, data.sale_time || jktISO()), day_seq: db.sales.filter(s => s.sale_date === sale_date).length + 1, sale_date, sale_time: data.sale_time || jktISO(),
           cashier: u.name, customer_id: cust ? cust.id : null, customer_name: cust ? cust.name : (data.customer_name || 'Umum'),
-          customer_type: cust ? cust.type : 'eceran', subtotal, discount, send_fee: P.sendFee, total, total_cost, profit: total - total_cost,
+          customer_type: cust ? cust.type : 'eceran', subtotal, discount, send_fee: P.sendFee, extra_fee: P.extraFee, extra_fee_note: P.extraNote, total, total_cost, profit: total - total_cost,
           payment_method: P.method, pay_parts: P.parts ? JSON.stringify(P.parts) : '', paid_amount: paid, debt_amount: debt, status: 'ok',
           survey: JSON.stringify(data.survey_consent && Array.isArray(data.survey) ? data.survey.filter(x => x && String(x.a || '').trim()).map(x => ({ q: String(x.q), a: String(x.a) })) : []),
           survey_transcript: data.survey_consent === true ? String(data.survey_transcript || '').trim().slice(0, 4000) : '',
@@ -1474,7 +1477,9 @@ const MockServer = (() => {
         if (!['in', 'out'].includes(data.type)) throw E('INVALID', 'type');
         const amount = int(data.amount); if (amount <= 0) throw E('INVALID', 'amount');
         if (!String(data.note || '').trim()) throw E('INVALID', 'note required');
-        db.cash_moves.push({ id: nextId(db, 'move'), shift_id: sh.shift_id, type: data.type, amount, note: String(data.note).trim(), user: u.name, time: jktISO() });
+        const mvCid = String(data.client_id || '').slice(0, 60); // v81: a resent move is recorded once
+        if (mvCid && db.cash_moves.some(m => m.shift_id === sh.shift_id && m.cid === mvCid)) return { duplicate: true, shift: blind(shiftSummary(db, sh), u.role) };
+        db.cash_moves.push({ id: nextId(db, 'move'), shift_id: sh.shift_id, type: data.type, amount, note: String(data.note).trim(), user: u.name, time: jktISO(), ...(mvCid ? { cid: mvCid } : {}) });
         logAct(db, u, 'kas', (data.type === 'in' ? 'Kas masuk' : 'Kas keluar') + ' Rp ' + amount + ': ' + str(data.note).slice(0, 300), sh.shift_id, amount, 'info');
         return { shift: blind(shiftSummary(db, sh), u.role) };
       }
@@ -1493,6 +1498,10 @@ const MockServer = (() => {
       }
       case 'save_expense': {
         const cats = ['sewa', 'gaji', 'listrik_air', 'transport', 'iklan', 'kemasan', 'perawatan', 'lain'];
+        // v81 (as backend/process.js): the same form sent again (a lost answer, then the outbox) is recorded once
+        const expCid = String(data.client_id || '').slice(0, 60);
+        const expDup = expCid ? db.expenses.find(x => x.client_id === expCid) : null;
+        if (expDup) { const dsh = openShiftOf(db, u.name); return { duplicate: true, expense: expDup, ...(dsh ? { shift: blind(shiftSummary(db, dsh), u.role) } : {}) }; }
         if (!cats.includes(data.category)) throw E('INVALID', 'category');
         const amount = int(data.amount);
         if (amount <= 0) throw E('INVALID', 'amount must be > 0');
@@ -1517,7 +1526,7 @@ const MockServer = (() => {
           } else photoNote = cmp.status === 'cocok' ? ' [nota: cocok Rp ' + pamt + ']' : ' [nota: perlu cek]';
         }
         const expense = { id: nextId(db, 'expense'), expense_date: isYmd(data.expense_date) ? data.expense_date : jktDate(), category: data.category, amount, note: (String(data.note || '') + photoNote).slice(0, 500), user: u.name, photo_id: photoId, paid_from, shift_id: paid_from === 'kas' ? esh.shift_id : '',
-          lines: lines.length ? JSON.stringify(lines) : '', check_status: cmp ? cmp.status : '', request_id: '', checked_by: '' };
+          lines: lines.length ? JSON.stringify(lines) : '', check_status: cmp ? cmp.status : '', request_id: '', checked_by: '', client_id: expCid };
         let ap = null;
         if (cmp && cmp.status !== 'cocok' && u.role !== 'owner') {
           ap = newApproval(db, u, { kind: 'expense_check', approver_role: u.role === 'kasir' ? 'mgr_akuntan' : 'owner', ref: 'EX' + rand(6), total: amount, note: reason,
@@ -1528,6 +1537,7 @@ const MockServer = (() => {
         db.expenses.push(expense);
         logAct(db, u, 'biaya', 'Pengeluaran ' + expense.category + ' Rp ' + amount + (expense.note ? ': ' + expense.note : '') + ' (' + paid_from + ')' + (lines.length ? ' — ' + lines.length + ' baris' : ''), expense.request_id, amount, cmp && cmp.status === 'selisih' ? 'warn' : 'info');
         const res = { expense };
+        if (paid_from === 'kas' && esh) res.shift = blind(shiftSummary(db, esh), u.role); // v81: the drawer with this expense
         if (cmp) res.check = cmp;
         if (ap) { res.check_request_id = ap.request_id; res.approval = approvalOut(ap, u.role); }
         return res;
@@ -1654,6 +1664,8 @@ const MockServer = (() => {
         return { existed, customer: row, member: memberInfo(db, row) };
       }
       case 'receive_payment': {
+        { const pcid = String(data.client_id || '').slice(0, 60), pdup = pcid ? db.payments.find(x => x.client_id === pcid) : null; // v81: a resent payment is recorded once
+          if (pdup) return { duplicate: true, payment: payOut(pdup), customer: db.customers.find(c => c.id === Number(pdup.customer_id)) || null }; }
         // v13 as on the server: slip check (photo kind 'bayar'), allocation to invoices, match_status; v14 account_id / slip_date
         const c = custById(data.customer_id); if (!c) throw E('NOT_FOUND', 'Pelanggan tidak ditemukan');
         const amount = money(data.amount);
@@ -1675,7 +1687,7 @@ const MockServer = (() => {
         const psh = openShiftOf(db, u.name);
         const pay = {
           id: nextId(db, 'payment'), pay_id: 'PY' + rand(7), pay_date: isYmd(data.pay_date) ? data.pay_date : jktDate(), pay_time: new Date().toISOString(),
-          direction: 'in', party_type: 'customer', customer_id: c.id, customer_name: str(c.name), supplier: '', amount,
+          client_id: String(data.client_id || '').slice(0, 60), direction: 'in', party_type: 'customer', customer_id: c.id, customer_name: str(c.name), supplier: '', amount,
           method: ['tunai', 'transfer', 'qris'].includes(data.method) ? data.method : 'tunai',
           account_id: payAccount(db, data.method, data.account_id, sc && sc.ex, 'in'), slip_date: sc && sc.ex && sc.ex.date ? str(sc.ex.date) : '',
           bank: str(data.bank).slice(0, 60), transfer_ref: str(data.transfer_ref).slice(0, 80), proof_photo_id: str(data.photo_id).slice(0, 40),
@@ -1753,7 +1765,7 @@ const MockServer = (() => {
         for (const { p, qty, cost, exp, expNone } of checked) {
           const old = Math.max(0, num(p.stock));
           if (prevStockById[p.id] === undefined) prevStockById[p.id] = old;
-          p.cost_price = old + qty > 0 ? Math.round((old * p.cost_price + qty * cost) / (old + qty)) : cost;
+          p.cost_price = !(cost > 0) ? int(p.cost_price) : !(int(p.cost_price) > 0) || !(old + qty > 0) ? cost : Math.round((old * p.cost_price + qty * cost) / (old + qty)); // v81: a line without a price keeps the cost
           p.stock = roundQty(p.stock + qty);
           if (expNone) { p.exp_none = true; p.exp_date = ''; }
           else { p.exp_none = false; const cur = isYmd(p.exp_date) ? p.exp_date : ''; p.exp_date = (!cur || prevStockById[p.id] <= 0 || cur < today0) ? exp : (exp < cur ? exp : cur); }
@@ -1842,6 +1854,24 @@ const MockServer = (() => {
         if (newPin) { x.fail_count = 0; x.locked_until = ''; }
         logAct(db, u, 'pengguna', (existed ? 'Pengguna diubah: ' : 'Pengguna baru: ') + x.name + ' (' + x.role + (x.active ? '' : ', nonaktif') + ')' + (existed && data.pin_hash ? ', PIN diganti' : ''), x.name, 0, 'warn');
         return { user: { name: x.name, role: x.role, active: x.active, must_change: x.must_change } };
+      }
+      case 'repack_setup_ask': { // v81: a pack not set up yet — the manager and the owner are asked to set it up (as backend/process.js)
+        const b = (db.products || []).find(x => String(x.id) === String(data.bulk_id));
+        if (!b) throw E('NOT_FOUND', 'Pilih barang curahnya');
+        const clip = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+        const pack = clip(data.pack, 80), size = clip(data.size, 40), mats = clip(data.materials, 200), note = clip(data.note, 200);
+        if (!pack) throw E('INVALID', 'Tulis nama kemasan yang akan dibuat');
+        const txt = 'Minta atur kemasan: ' + pack + ' dari ' + b.name + (size ? ', isi ' + size + ' per kemasan' : '') + (mats ? '; bahan: ' + mats : '') + (note ? ' | ' + note : '') +
+          ' — oleh ' + (u.role === 'kasir' ? 'kasir ' : u.role === 'manager' ? 'manajer ' : 'pemilik ') + u.name + '. Atur di Kemas ulang → Atur kemasan.';
+        logAct(db, u, 'atur_kemas', txt, String(b.id), 0, 'info');
+        notifyR(db, u, ['owner', 'manager'].filter(r => r !== u.role), txt, 'warn');
+        return {};
+      }
+      case 'report_error': { // v81: an app fault, logged for the owner (as backend/process.js)
+        const msg = String(data.message || '').replace(/\s+/g, ' ').slice(0, 300);
+        if (!msg) throw E('INVALID', 'Pesan kosong');
+        logAct(db, u, 'app_error', 'Gangguan aplikasi ' + String(data.app || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 20) + (data.view ? '/' + String(data.view).replace(/[^a-z0-9_-]/gi, '').slice(0, 30) : '') + ' (' + String(data.version || '').slice(0, 30) + '): ' + msg, u.name, 0, 'warn');
+        return {};
       }
       default: throw E('INVALID', 'Unknown action ' + action);
     }

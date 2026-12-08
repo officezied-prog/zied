@@ -149,7 +149,7 @@ const role = me.role === 'owner' ? 'owner' : (me.role === 'manager' ? 'manager' 
 // by canDecide — and may register a member (save_customer); the cashier may no longer create members.
 // v63 (owner 2026-10-20: «المدير و المحاسب»): and confirm the packs a repack really made (repack_finish), like the manager.
 // v65 (owner 2026-10-20: «المدير و المحاسب يصادق عليها»): and confirm a goods-in note with how it was paid (confirm_purchase).
-const AKUNTAN_READ = ['confirm_purchase', 'repack_finish', 'login', 'bootstrap', 'device_ping', 'change_pin', 'report_tamper', 'get_sales', 'list_purchases', 'get_sale', 'list_returns', 'daily_report', 'party_ledger', 'bank_recon', 'check_approval', 'list_corrections', 'list_approvals', 'decide_approval', 'save_customer', 'save_product', 'list_invoice_changes', 'cancel_repack', 'save_supplier', 'set_transfer_bank', 'finance_position', 'audit_mark']; // v67: + the Keuangan screen (read only); v79: + the Audit harian he sent
+const AKUNTAN_READ = ['confirm_purchase', 'repack_finish', 'login', 'bootstrap', 'device_ping', 'change_pin', 'report_tamper', 'get_sales', 'list_purchases', 'get_sale', 'list_returns', 'daily_report', 'party_ledger', 'bank_recon', 'check_approval', 'list_corrections', 'list_approvals', 'decide_approval', 'save_customer', 'save_product', 'list_invoice_changes', 'cancel_repack', 'save_supplier', 'set_transfer_bank', 'finance_position', 'audit_mark', 'report_error']; // v81: + an app fault report; v67: + the Keuangan screen (read only); v79: + the Audit harian he sent
 if (role === 'akuntan' && AKUNTAN_READ.indexOf(req.action) < 0) return fail('FORBIDDEN', 'Akun akuntan hanya untuk melihat laporan');
 // v36: report_tamper too — the field app reports a code attempt here (it was refused before, so the rep's account was never locked).
 // v71 security: no POS bootstrap for a rep either (it carried every customer's phone, address and debt; the field app has its own).
@@ -190,10 +190,12 @@ function shiftOut(x) {
   if (role === 'kasir' && o.status === 'open') { ['cash_sales', 'cash_payments', 'sales_total', 'expected_cash'].forEach(function (f) { delete o[f]; }); }
   return o;
 }
-function addMove(x, type, amount, note) {
+function addMove(x, type, amount, note, cid) {
   let mv = [];
   try { mv = JSON.parse(x.moves || '[]'); } catch (e) { mv = []; }
-  mv.push({ t: new Date().toISOString(), type: type, amount: amount, note: note, by: me.name });
+  const m = { t: new Date().toISOString(), type: type, amount: amount, note: note, by: me.name };
+  if (cid) m.cid = cid; // v81: the form's id (a resend is recorded once)
+  mv.push(m);
   x.moves = JSON.stringify(mv); // v72 (owner 2026-10-22: «كل السجل لا يمحى»): every move is kept (it kept only the last 100)
 }
 /** A goods-in row as this account may read it: unit costs by strip(); the note's total for the owner / manager / accountant
@@ -499,7 +501,13 @@ function computeSale(invoice, quote) {
   // add receipt_send_fee (default Rp 500) to the bill. Sending needs a saved customer (phone / e-mail).
   if (data.send_receipt === true && !customer) return { error: fail('INVALID', 'Simpan nomor HP pelanggan dulu untuk kirim struk') };
   const sendFee = data.send_receipt === true ? receiptFee(customer) : 0;
-  const total = subtotal - discount + sendFee;
+  // v81 (staff 2026-12-08: «no notes feature … to add extra costs, such as delivery fees/ongkir»): an extra cost on the bill with its
+  // note (ongkir, bongkar …) — added to what the customer pays, never part of the discount
+  const extraFee = Math.max(0, money(data.extra_fee));
+  if (extraFee > 1000000000) return { error: fail('INVALID', 'Biaya tambahan tidak valid') };
+  const extraNote = str(data.extra_fee_note).slice(0, 120);
+  if (extraFee > 0 && !extraNote) return { error: fail('INVALID', 'Tulis keterangan biaya tambahan (mis. ongkir)') };
+  const total = subtotal - discount + sendFee + extraFee;
   const totalCost = lines.reduce(function (a, l) { return a + Math.round(l.qty * l.cost_price); }, 0);
   const pp = payPartsIn(data.payments);
   if (pp && pp.error) return { error: fail('INVALID', pp.error) };
@@ -517,11 +525,11 @@ function computeSale(invoice, quote) {
   if (debt > 0 && !customer && !quote) return { error: fail('INVALID', 'Hutang / bayar kurang wajib pilih pelanggan') };
   const listTotal = lines.reduce(function (a, l) { return a + l.list_total; }, 0);
   lines.forEach(function (l) { delete l.list_total; });
-  return { lines: lines, qtyByProduct: qtyByProduct, customer: customer, subtotal: subtotal, discount: discount, total: total, totalCost: totalCost, method: method, paid: paid, parts: parts, debt: debt, listTotal: listTotal, sendFee: sendFee };
+  return { lines: lines, qtyByProduct: qtyByProduct, customer: customer, subtotal: subtotal, discount: discount, total: total, totalCost: totalCost, method: method, paid: paid, parts: parts, debt: debt, listTotal: listTotal, sendFee: sendFee, extraFee: extraFee, extraNote: extraFee > 0 ? extraNote : '' };
 }
 // Discount = list value − what the customer pays (a typed discount and lowered prices both count).
 function discountOf(c) {
-  const amount = Math.max(0, c.listTotal - (c.total - (c.sendFee || 0)));
+  const amount = Math.max(0, c.listTotal - (c.total - (c.sendFee || 0) - (c.extraFee || 0))); // v81: an extra cost is not a lower discount
   return { amount: amount, pct: c.listTotal > 0 ? Math.round(amount / c.listTotal * 1000) / 10 : 0 };
 }
 function receiptFee(cust) {
@@ -1723,7 +1731,7 @@ switch (req.action) {
       cashier: me.name, customer_id: c.customer ? c.customer.id : 0,
       customer_name: c.customer ? str(c.customer.name) : (str(data.customer_name) || 'Umum'),
       customer_type: c.customer ? str(c.customer.type) : (data.customer_type === 'grosir' ? 'grosir' : 'eceran'),
-      subtotal: c.subtotal, discount: c.discount, send_fee: c.sendFee, total: c.total, total_cost: c.totalCost, profit: c.total - c.totalCost,
+      subtotal: c.subtotal, discount: c.discount, send_fee: c.sendFee, extra_fee: c.extraFee, extra_fee_note: c.extraNote, total: c.total, total_cost: c.totalCost, profit: c.total - c.totalCost,
       payment_method: c.method, pay_parts: c.parts ? JSON.stringify(c.parts) : '', paid_amount: c.paid, debt_amount: c.debt, status: 'ok',
       survey: JSON.stringify(survey), survey_transcript: data.survey_consent === true ? str(data.survey_transcript).slice(0, 4000) : '',
       notes: (str(data.notes) + (mem && mem.pct > 0 ? ' [member ' + mem.pct + '% · pembelian ke-' + mem.purchase_no + ']' : '') + (discApprovedBy ? ' [diskon ' + disc.pct + '% disetujui ' + discApprovedBy + ']' : '')).trim(), client_id: req.client_id, approved_by: approvedBy,
@@ -1782,8 +1790,9 @@ switch (req.action) {
     const disc = discountOf(c);
     const mem = memberInfo(c.customer);
     if (disc.pct <= maxDiscountPct() + (mem ? mem.pct : 0) + 1e-9) return fail('INVALID', 'Diskon ' + disc.pct + '% masih dalam batas, tidak perlu persetujuan');
-    const profitBefore = c.listTotal - c.totalCost, profitAfter = c.total - c.totalCost;
-    const mb = marginPct(c.listTotal, c.totalCost), ma = marginPct(c.total, c.totalCost);
+    const goodsTotal = c.total - (c.extraFee || 0); // v81: an extra cost (ongkir …) is not the goods' price
+    const profitBefore = c.listTotal - c.totalCost, profitAfter = goodsTotal - c.totalCost;
+    const mb = marginPct(c.listTotal, c.totalCost), ma = marginPct(goodsTotal, c.totalCost);
     const reason = str(data.reason).slice(0, 300);
     const a = newApproval({
       kind: 'discount', approver_role: 'manager', client_id: String(data.client_id), ref: String(data.client_id),
@@ -2301,6 +2310,12 @@ switch (req.action) {
 
   case 'save_expense': {
     const CATS = ['sewa', 'gaji', 'listrik_air', 'transport', 'iklan', 'kemasan', 'perawatan', 'lain'];
+    // v81 (staff 2026-12-08: «we enter an expense, but it does not appear in the history … when we refresh the page, the same expense
+    // appears twice»): the first request was saved but its answer was lost (a slow line), the app put it in its outbox and sent it
+    // again. The form's client id is kept with the expense: the same form sent again is recorded once (and answered as saved).
+    const expCid = str(data.client_id).slice(0, 60);
+    const expDup = expCid ? rows('Get Expense By Client').find(function (x) { return str(x.client_id) === expCid; }) : null;
+    if (expDup) return done({ ok: true, duplicate: true, expense: clean(expDup), shift: shiftOut(myShift) });
     const amount = money(data.amount);
     if (!(amount > 0)) return fail('INVALID', 'Jumlah tidak valid');
     // v36 (owner 2026-10-11: "صورة فاتورة المصاريف والتطبيق يتحقق من العدد والكمية والسعر المكتوب"): optional item lines
@@ -2335,7 +2350,8 @@ switch (req.action) {
       category: CATS.indexOf(data.category) >= 0 ? data.category : 'lain', amount: amount,
       note: (str(data.note) + photoNote).slice(0, 500), user: me.name, photo_id: expPhotoId,
       paid_from: data.paid_from === 'lain' ? 'lain' : (data.paid_from === 'kas' || myShift ? 'kas' : 'lain'),
-      lines: expLines.length ? JSON.stringify(expLines) : '', check_status: cmp ? cmp.status : '', request_id: '', checked_by: ''
+      lines: expLines.length ? JSON.stringify(expLines) : '', check_status: cmp ? cmp.status : '', request_id: '', checked_by: '',
+      client_id: expCid
     };
     // A difference (or a photo the AI could not read) goes to the manager / accountant like a goods-in mismatch;
     // the money is already out, so the expense is recorded now and the approval marks it checked / rejected.
@@ -2352,13 +2368,16 @@ switch (req.action) {
       if (cmp.status === 'selisih') notify(['owner', 'manager'], 'Selisih nota pengeluaran oleh ' + me.name + ' Rp ' + amount + ': ' + expenseDiffText(cmp.diffs).slice(0, 250), 'warn');
     }
     ops.expenses.push(forWrite(e, -1));
+    let shAfter = null;
     if (myShift && e.paid_from === 'kas') {
       const sh = Object.assign({}, myShift, { cash_out: money(myShift.cash_out) + amount });
       addMove(sh, 'out', amount, 'Pengeluaran ' + e.category + ': ' + e.note);
       ops.shifts.push(forWrite(sh, myShift.id));
+      shAfter = sh;
     }
     logAct('biaya', 'Pengeluaran ' + e.category + ' Rp ' + amount + (e.note ? ': ' + e.note : '') + ' (' + e.paid_from + ')' + (expLines.length ? ' — ' + expLines.length + ' baris' : ''), e.request_id, amount, cmp && cmp.status === 'selisih' ? 'warn' : 'info');
     const exOut = { ok: true, expense: Object.assign({ id: null }, e) };
+    if (shAfter) exOut.shift = shiftOut(shAfter); // v81: the drawer with this expense in it (the app shows it at once)
     if (cmp) exOut.check = cmp;
     if (ap) { exOut.check_request_id = ap.request_id; exOut.approval = approvalOut(ap); }
     return done(exOut);
@@ -2399,9 +2418,12 @@ switch (req.action) {
     if (!(amount > 0)) return fail('INVALID', 'Jumlah tidak valid');
     if (!str(data.note)) return fail('INVALID', 'Keterangan wajib diisi');
     const type = data.type === 'in' ? 'in' : 'out';
+    // v81: a cash move sent twice (lost answer, then the outbox) is recorded once — the form's id rides on the move
+    const mvCid = str(data.client_id).slice(0, 60);
+    if (mvCid) { let mv0 = []; try { mv0 = JSON.parse(myShift.moves || '[]'); } catch (e0) { mv0 = []; } if (mv0.some(function (m) { return m && m.cid === mvCid; })) return done({ ok: true, duplicate: true, shift: shiftOut(myShift) }); }
     const sh = Object.assign({}, myShift);
     if (type === 'in') sh.cash_in = money(sh.cash_in) + amount; else sh.cash_out = money(sh.cash_out) + amount;
-    addMove(sh, type, amount, str(data.note).slice(0, 300));
+    addMove(sh, type, amount, str(data.note).slice(0, 300), mvCid);
     ops.shifts.push(forWrite(sh, myShift.id));
     logAct('kas', (type === 'in' ? 'Kas masuk' : 'Kas keluar') + ' Rp ' + amount + ': ' + str(data.note).slice(0, 300), str(myShift.shift_id), amount, 'info');
     return done({ ok: true, shift: shiftOut(sh) });
@@ -3001,6 +3023,9 @@ switch (req.action) {
     // الموظف … فتكون في خانة المواد التي يمكن إعادة تعبئتها»): the answer given when the product is entered (the apps ask it; an older
     // app that does not send it leaves the product as it was / not repackable). A packaging material is never repacked.
     p.repackable = material ? false : data.repackable !== undefined ? data.repackable === true : (existing ? existing.repackable === true : false);
+    // v81: shown in Khair Kasir's product grid or not (staff 2026-12-08: «we only want to display products that are ready and available
+    // for sale»); a hidden product stays in the product list and is still sold when its barcode is scanned
+    p.kasir_hide = data.kasir_hide !== undefined ? data.kasir_hide === true : (existing ? existing.kasir_hide === true : false);
     if (p.loose && !looseUnitOk(p.unit)) return fail('INVALID', 'Barang curah dijual per kg / gram / ons — ubah satuannya dulu');
     // Repacked in the shop: this product is made from a bulk product (repack_from), repack_qty of its unit per piece.
     if (num(data.repack_from) > 0) {
@@ -3083,6 +3108,59 @@ switch (req.action) {
     });
     logAct('impor', 'Impor produk: ' + created + ' baru, ' + updated + ' diubah' + (skipped ? ', ' + skipped + ' dilewati (sudah ada)' : ''), '', 0, 'info');
     return done({ ok: true, created: created, updated: updated, skipped: skipped });
+  }
+
+  case 'set_kasir_show': {
+    // v81 (staff 2026-12-08: «add a checkbox feature that allows us to choose which products are displayed in the cashier menu …
+    // hidden products must still remain in the product management menu»): the owner or the manager ticks which products Khair Kasir
+    // shows; nothing else of a product changes. items: [{id, show}] — up to 500 a request (as import_products: one D1 batch stays
+    // small); the app sends a longer list in parts.
+    if (role !== 'owner' && role !== 'manager') return fail('FORBIDDEN', 'Hanya pemilik / manajer');
+    const its = Array.isArray(data.items) ? data.items.slice(0, 500) : [];
+    if (!its.length) return fail('INVALID', 'Tidak ada produk');
+    let shown = 0, hidden = 0;
+    const out = [];
+    its.forEach(function (x) {
+      const kp = x && productById[String(x.id)];
+      if (!kp) return;
+      const hide = x.show === false;
+      if ((kp.kasir_hide === true) === hide) return;
+      const np = Object.assign({}, kp, { kasir_hide: hide });
+      productById[String(kp.id)] = np;
+      ops.products.push(forWrite(np, kp.id));
+      out.push({ id: kp.id, kasir_hide: hide });
+      if (hide) hidden++; else shown++;
+    });
+    if (shown || hidden) logAct('produk_kasir', 'Menu kasir: ' + (shown ? shown + ' produk ditampilkan' : '') + (shown && hidden ? ', ' : '') + (hidden ? hidden + ' disembunyikan' : '') + ' — oleh ' + me.name, '', 0, 'info');
+    return done({ ok: true, changed: out, shown: shown, hidden: hidden });
+  }
+
+  case 'repack_setup_ask': {
+    // v81 (staff 2026-12-08: «the repacking menu is unclear and cannot record repacking … we use manual forms»): a pack that is not
+    // set up yet is not in Khair Kasir's repack list, so it could not be recorded. Whoever is at the till now asks for it in the
+    // app (the bulk, the pack to make, its content and materials); the manager and the owner are told and the manager sets it up
+    // (Kemas ulang → Atur kemasan, owner app). Nothing else changes.
+    if (['kasir', 'manager', 'owner'].indexOf(role) < 0) return fail('FORBIDDEN', 'Tidak diizinkan');
+    const ab = productById[String(data.bulk_id)];
+    if (!ab) return fail('NOT_FOUND', 'Pilih barang curahnya');
+    const clip = function (v, n) { return str(v).replace(/\s+/g, ' ').trim().slice(0, n); };
+    const aPack = clip(data.pack, 80), aSize = clip(data.size, 40), aMats = clip(data.materials, 200), aNote = clip(data.note, 200);
+    if (!aPack) return fail('INVALID', 'Tulis nama kemasan yang akan dibuat');
+    const aTxt = 'Minta atur kemasan: ' + aPack + ' dari ' + str(ab.name) + (aSize ? ', isi ' + aSize + ' per kemasan' : '') + (aMats ? '; bahan: ' + aMats : '') +
+      (aNote ? ' | ' + aNote : '') + ' — oleh ' + (role === 'kasir' ? 'kasir ' : role === 'manager' ? 'manajer ' : 'pemilik ') + me.name + '. Atur di Kemas ulang → Atur kemasan.';
+    logAct('atur_kemas', aTxt, String(ab.id), 0, 'info');
+    notify(['owner', 'manager'].filter(function (r) { return r !== role; }), aTxt, 'warn');
+    return done({ ok: true });
+  }
+
+  case 'report_error': {
+    // v81 (staff 2026-12-08: «sometimes the application suddenly crashes or stops working»): an app that hit an unexpected error
+    // tells the owner what broke (a few lines, never personal data — shared/err-guard.js sends at most 5 a day per device)
+    const msg = str(data.message).replace(/\s+/g, ' ').slice(0, 300);
+    if (!msg) return fail('INVALID', 'Pesan kosong');
+    const where = str(data.app).replace(/[^a-z0-9_-]/gi, '').slice(0, 20) + (str(data.view) ? '/' + str(data.view).replace(/[^a-z0-9_-]/gi, '').slice(0, 30) : '');
+    logAct('app_error', 'Gangguan aplikasi ' + where + ' (' + str(data.version).slice(0, 30) + '): ' + msg, me.name, 0, 'warn');
+    return done({ ok: true });
   }
 
   case 'set_loose': {
@@ -3241,6 +3319,10 @@ switch (req.action) {
   }
 
   case 'receive_payment': {
+    // v81 (staff 2026-12-08): the same form sent again (its first answer was lost, then the outbox sent it) is recorded once
+    const payCid = str(data.client_id).slice(0, 60);
+    const payDup = payCid ? rows('Get Payment By Client').find(function (x) { return str(x.client_id) === payCid; }) : null;
+    if (payDup) { const dc = customerById[String(payDup.customer_id)]; return done({ ok: true, duplicate: true, payment: payOut(payDup), customer: dc ? clean(dc) : null }); }
     const c = customerById[String(data.customer_id)];
     if (!c) return fail('NOT_FOUND', 'Pelanggan tidak ditemukan');
     const amount = money(data.amount);
@@ -3260,7 +3342,8 @@ switch (req.action) {
       account_id: payAccount(data.method), slip_date: sc && sc.ex && sc.ex.date ? str(sc.ex.date) : '',
       bank: str(data.bank).slice(0, 60), transfer_ref: str(data.transfer_ref).slice(0, 80), proof_photo_id: str(data.photo_id).slice(0, 40),
       alloc: JSON.stringify(chk.alloc), match_status: allocStatus(amount, chk, docs),
-      note: (str(data.note) + (str(data.mismatch_reason) ? ' | beda dengan bukti: ' + str(data.mismatch_reason) : '')).slice(0, 500), cashier: me.name
+      note: (str(data.note) + (str(data.mismatch_reason) ? ' | beda dengan bukti: ' + str(data.mismatch_reason) : '')).slice(0, 500), cashier: me.name,
+      client_id: payCid
     };
     ops.payments.push(forWrite(pay, -1));
     ops.customers.push(forWrite(nc, c.id));
@@ -3890,7 +3973,10 @@ switch (req.action) {
       const cost = money(it.cost_price);
       const oldStock = Math.max(0, num(p.stock));
       if (prevStockById[String(p.id)] === undefined) prevStockById[String(p.id)] = oldStock;
-      const newCost = oldStock + qty > 0 ? Math.round((oldStock * money(p.cost_price) + qty * cost) / (oldStock + qty)) : cost;
+      // v81 (staff 2026-12-08: «after inputting incoming goods, the purchase price does not appear»): a line without a price (0 = not on
+      // the note / not typed) keeps the product's cost — it no longer drags the average towards 0; a product without a cost takes this one.
+      const oldCost = money(p.cost_price);
+      const newCost = !(cost > 0) ? oldCost : !(oldCost > 0) || !(oldStock + qty > 0) ? cost : Math.round((oldStock * oldCost + qty * cost) / (oldStock + qty));
       p.stock = Math.round((num(p.stock) + qty) * 1000) / 1000;
       p.cost_price = newCost;
       // Keep the product's shown expiry at the soonest upcoming batch (conservative for the red warning); a fresh

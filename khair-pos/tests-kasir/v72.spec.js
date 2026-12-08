@@ -178,6 +178,7 @@ test('Timbang: 350 g of a 1 kg jar = Rp 63.000 and 0,35 jar out of the stock; th
   await expect(page.locator('#lines .cl .ws-edit')).toContainText('350 g');
   await page.click('#btn-pay'); // the cart is open: its own pay button
   await expect(page.locator('#pay')).toBeVisible();
+  await page.click('#pm-tunai');
   await page.click('#pay-ok');
   await expect(page.locator('#rc-modal #receipt')).toContainText('350 g × 180.000/1 kg');
   await page.click('#rc-new');

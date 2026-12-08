@@ -12,6 +12,7 @@ test('large-sale exit photo: the image itself is kept and the photo row links to
   await page.locator('.cl input[data-qty]').first().fill('20');
   await page.locator('.cl input[data-qty]').first().press('Enter');
   await page.click('#btn-pay');
+  await page.click('#pm-tunai');
   await page.click('#pay-ok');
   await expect(page.locator('#rc-modal #receipt')).toBeVisible();
   const file = await H.photoFile(page);
