@@ -440,6 +440,8 @@ body.busy::before{content:"";position:fixed;top:0;left:0;right:0;height:3px;z-in
 .pay-m-label{display:flex;gap:8px;align-items:center;font-weight:800}
 .seg.need button{border-color:#F59E0B}
 .up-btn::after{content:" \270E"}
+/* v81: the chat bubble never covers the phone cart sheet's buttons (it floats over the pay button otherwise) */
+@media (max-width:760px){body:has(#cart.open) .kchat-fab{display:none!important}}
 
 /* v81 repack: the steps of a repack, in order */
 .rk-steps{display:flex;flex-wrap:wrap;gap:4px 6px;margin:0 0 10px;padding:0;list-style:none;counter-reset:rk;font-size:12.5px;font-weight:700}

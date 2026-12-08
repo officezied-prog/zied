@@ -1636,7 +1636,7 @@ function renderCart(flashId) {
     </div>
     <div class="cart-foot">
       <div class="total-row"><span>${esc(t('total'))}</span><span class="num" id="cart-total">${fmtRp(v.total)}</span></div>
-      <div class="foot-btns"><button class="hold-btn" data-act="hold" id="btn-hold" ${canHold() ? '' : 'hidden'}>${ic('pause')}${esc(t('hold.btn'))}</button><button class="hold-btn" data-act="quote" id="btn-quote" title="${esc(t('doc.quote_title'))}" ${v.lines.length ? '' : 'disabled'}>${ic('print')}${esc(t('doc.quote'))}</button><button class="pay-btn" data-act="pay" id="btn-pay" title="F9" ${v.lines.length ? '' : 'disabled'}>${esc(t('sell.pay_next'))}</button></div>
+      <div class="foot-btns"><button class="hold-btn" data-act="hold" id="btn-hold" ${canHold() ? '' : 'hidden'}>${ic('pause')}${esc(t('hold.btn'))}</button><button class="hold-btn" data-act="quote" id="btn-quote" title="${esc(t('doc.quote_title'))}" ${v.lines.length ? '' : 'disabled'}>${ic('print')}${esc(t('doc.quote'))}</button><button class="pay-btn" data-act="pay" id="btn-pay" title="F9" ${v.lines.length ? '' : 'disabled'}>${esc(t('sell.pay'))}</button></div>
     </div>`;
   bindCartInputs();
   refreshCartNumbers();
@@ -6129,7 +6129,7 @@ Object.assign(I18N.ar, {
 /* v81 (staff 2026-12-08): the payment window is step 2 (the way of paying is tapped, never assumed), a special price per line,
    an extra cost (ongkir) with its note. */
 Object.assign(I18N.id, {
-  'sell.pay_next': 'Lanjut ke pembayaran ›', 'pay.back': 'Kembali ke barang', 'pay.step1': 'Pilih barang', 'pay.step2': 'Pembayaran',
+  'pay.back': 'Kembali ke barang', 'pay.step1': 'Pilih barang', 'pay.step2': 'Pembayaran',
   'pay.pick_method': 'Pilih cara bayar dulu',
   'lp.title': 'Harga khusus', 'lp.badge': 'Harga khusus', 'lp.system': 'Harga sistem', 'lp.price': 'Harga khusus per satuan', 'lp.line_total': 'Total baris',
   'lp.reset': 'Pakai harga sistem', 'lp.below': '{n} di bawah harga sistem (dihitung sebagai diskon).', 'lp.above': 'Di atas harga sistem.',
@@ -6144,7 +6144,7 @@ Object.assign(I18N.id, {
   'fee.k_lainnya': 'Biaya lain', 'fee.note': 'Keterangan', 'fee.note_ph': 'mis. ke Condet, 2 dus', 'fee.too_big': 'Biaya tambahan terlalu besar'
 });
 Object.assign(I18N.ar, {
-  'sell.pay_next': 'التالي: الدفع ›', 'pay.back': 'رجوع إلى الأصناف', 'pay.step1': 'اختيار الأصناف', 'pay.step2': 'الدفع',
+  'pay.back': 'رجوع إلى الأصناف', 'pay.step1': 'اختيار الأصناف', 'pay.step2': 'الدفع',
   'pay.pick_method': 'اختر طريقة الدفع أولاً',
   'lp.title': 'سعر خاص', 'lp.badge': 'سعر خاص', 'lp.system': 'سعر النظام', 'lp.price': 'السعر الخاص للوحدة', 'lp.line_total': 'إجمالي السطر',
   'lp.reset': 'استخدم سعر النظام', 'lp.below': 'أقل من سعر النظام بـ {n} (يُحسب خصمًا).', 'lp.above': 'أعلى من سعر النظام.',
