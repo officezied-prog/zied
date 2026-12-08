@@ -2359,7 +2359,8 @@ function drawApprovals() {
   const box = $('#apr-list'); if (!box) return;
   const sig = AP.list.map(a => a.request_id + (a.can_decide === false ? '-' : '+')).join('|') + '#' + S.lang + '#' + S.user; // a new login may decide what the last one could only see
   if (box.dataset.sig === sig && box.querySelector('.apr-card, .empty')) return; // unchanged: keep typed notes
-  const notes = {}, rkq = {}; $$('.apr-card', box).forEach(c => { notes[c.dataset.req] = $('[data-note]', c).value; if ($('[data-rk-to]', c)) rkq[c.dataset.req] = [$('[data-rk-to]', c).value, $('[data-rk-from]', c).value]; });
+  // v81: a pay plan's ticks survive a poll too (an item the owner dropped must not come back ticked and be authorized); only ticks he could change count
+  const notes = {}, rkq = {}, ppk = {}; $$('.apr-card', box).forEach(c => { notes[c.dataset.req] = $('[data-note]', c).value; if ($('[data-rk-to]', c)) rkq[c.dataset.req] = [$('[data-rk-to]', c).value, $('[data-rk-from]', c).value]; const pp = $$('[data-pp-item]', c).filter(x => !x.disabled); if (pp.length) ppk[c.dataset.req] = Object.fromEntries(pp.map(x => [x.dataset.idx, x.checked])); });
   box.dataset.sig = sig;
   box.innerHTML = AP.list.length ? AP.list.map(a => {
     const can = a.can_decide !== false;
@@ -2369,7 +2370,7 @@ function drawApprovals() {
       <div class="row" style="margin-top:10px;justify-content:flex-end">${can ? '' : `<span class="badge gold grow" style="justify-content:center" data-owner-only>${ic('lock')} ${esc(t(a.kind === 'opname' ? (a.approver_role === 'owner' ? 'gd.needs_owner' : 'gd.needs_mgr') : a.kind === 'void' && a.approver_role !== 'owner' && !voidOldDate(a, aprPayload(a)) && String(a.cashier).toLowerCase() === String(S.user).toLowerCase() ? 'apr.own_req' : 'apr.owner_only'))}</span>`}
         <button class="btn danger" data-act="apr-decide" data-d="rejected" data-id="${esc(a.request_id)}" ${can ? '' : 'disabled'}>${esc(t('apr.reject'))}</button><button class="btn primary" data-act="apr-decide" data-d="approved" data-id="${esc(a.request_id)}" ${can ? '' : 'disabled'}>${esc(t('apr.approve'))}</button></div>
     </div>`; }).join('') : `<div class="empty">${ic('check')}<div>${esc(t('apr.none'))}</div></div>`;
-  $$('.apr-card', box).forEach(c => { if (notes[c.dataset.req]) $('[data-note]', c).value = notes[c.dataset.req]; if (rkq[c.dataset.req]) { $('[data-rk-to]', c).value = rkq[c.dataset.req][0]; $('[data-rk-from]', c).value = rkq[c.dataset.req][1]; } if (c.dataset.kind === 'repack') bindRepackCard(c); }); // v38: typed quantities survive a poll
+  $$('.apr-card', box).forEach(c => { if (notes[c.dataset.req]) $('[data-note]', c).value = notes[c.dataset.req]; if (rkq[c.dataset.req]) { $('[data-rk-to]', c).value = rkq[c.dataset.req][0]; $('[data-rk-from]', c).value = rkq[c.dataset.req][1]; } if (ppk[c.dataset.req]) $$('[data-pp-item]', c).forEach(x => { if (!x.disabled && x.dataset.idx in ppk[c.dataset.req]) x.checked = ppk[c.dataset.req][x.dataset.idx]; }); if (c.dataset.kind === 'repack') bindRepackCard(c); }); // v38: typed quantities survive a poll
 }
 async function decideApproval(id, decision, btn) {
   const card = btn.closest('.apr-card');
