@@ -51,7 +51,9 @@
     if (opts.active && !opts.active()) { st = null; return; }
     var t = now(), key = e.key || '', el = document.activeElement;
     if (key.length === 1) {
-      if (!st || t - st.last > GAP) {
+      // v81: typing that moves on to ANOTHER box is a new burst (a fast "50000" in Ongkir then "500000" in Dibayar was read as one
+      // 11-digit scan into the first box, which was put back to empty); the page moving the focus from nothing to a box keeps it
+      if (!st || t - st.last > GAP || (isText(el) && isText(st.el) && el !== st.el)) {
         if (key === ' ') { st = null; return; } // a space never starts a code (it presses a focused button)
         st = { buf: '', t0: t, last: t, n: 0, el: el, val: isText(el) ? el.value : null };
       }

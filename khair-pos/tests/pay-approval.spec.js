@@ -42,6 +42,10 @@ test('manager proposes a plan, owner authorizes a subset, manager records the au
   await expect(card).toBeVisible();
   await expect(card.locator('[data-pp-item]')).toHaveCount(2);
   await card.locator('[data-pp-item][data-idx="1"]').uncheck(); // keep item 0, drop item 1
+  // v81: a poll that redraws the inbox keeps the owner's ticks (the dropped item must not come back ticked)
+  await page.evaluate(() => { document.querySelector('#apr-list').dataset.sig = ''; drawApprovals(); });
+  await expect(card.locator('[data-pp-item][data-idx="1"]')).not.toBeChecked();
+  await expect(card.locator('[data-pp-item][data-idx="0"]')).toBeChecked();
   await card.locator('[data-act="apr-decide"][data-d="approved"]').click();
   await expect(card).toHaveCount(0); // decided → removed from the inbox
 

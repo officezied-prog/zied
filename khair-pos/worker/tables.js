@@ -31,6 +31,8 @@ export const TABLES = {
     use_for: 'string',
     // v73: can it be split into small packs in the shop (repacked)? Asked when the product is entered; yes = in the repackable list
     repackable: 'boolean',
+    // v81 (staff 2026-12-08: «choose which products appear in the cashier menu»): hidden from Khair Kasir's product grid (kept, never deleted)
+    kasir_hide: 'boolean',
   },
   pos_customers: {
     name: 'string', phone: 'string', type: 'string', address: 'string', notes: 'string',
@@ -50,6 +52,8 @@ export const TABLES = {
     // v57: a sale paid (partly) by transfer — the store account it went to, the sender's bank, the transfer no. and the slip photo
     account_id: 'string', bank: 'string', transfer_ref: 'string', proof_photo_id: 'string',
     drawer_undone: 'boolean', // v78: a cancelled sale already taken out of its drawer's totals (src/core.js)
+    // v81 (staff 2026-12-08: «no notes feature for additional costs, such as ongkir»): an extra cost added to the bill and its note
+    extra_fee: 'number', extra_fee_note: 'string',
   },
   pos_sale_items: {
     invoice_no: 'string', sale_date: 'string', product_id: 'number', sku: 'string',
@@ -64,6 +68,7 @@ export const TABLES = {
     account_id: 'string', slip_date: 'string',
     // v57: who a bank transfer out went to (record_transfer) — it was sent but never stored before
     payee: 'string',
+    client_id: 'string', // v81: the form's id — a resent payment (a lost answer, the outbox) is recorded once
   },
   pos_purchases: {
     purchase_date: 'string', supplier: 'string', product_id: 'number', name: 'string',
@@ -88,6 +93,7 @@ export const TABLES = {
     user: 'string', photo_id: 'string', paid_from: 'string',
     // v36 expense invoice check: item lines (JSON), the check result, its approval and who checked it
     lines: 'string', check_status: 'string', request_id: 'string', checked_by: 'string',
+    client_id: 'string', // v81 (staff 2026-12-08: «the same expense appears twice»): the form's id — a resent expense is recorded once
   },
   pos_shifts: {
     shift_id: 'string', cashier: 'string', shift_date: 'string', opened_at: 'string',

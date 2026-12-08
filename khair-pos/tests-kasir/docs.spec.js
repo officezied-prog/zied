@@ -27,6 +27,7 @@ test('cart → Penawaran; receipt → Faktur A4 and Surat jalan; goods-in → Ta
 
   await page.click('#btn-pay'); // the cart sheet is still open on the phone
   await expect(page.locator('#pay')).toBeVisible();
+  await page.click('#pm-tunai');
   await page.click('#pay-ok');
   await expect(page.locator('#rc-modal #receipt')).toBeVisible();
   const inv = (await H.getDb(page)).sales.slice(-1)[0].invoice_no;

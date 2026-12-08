@@ -131,6 +131,7 @@
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></symbol>
 </svg>
 
+<script src="shared/err-guard.js"></script>
 <script src="shared/shop-types.js"></script>
 <script src="shared/gmaps-import.js"></script>
 <script src="shared/docs.js"></script>
@@ -160,7 +161,7 @@ CONFIG.PHOTO_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khai
 CONFIG.FIELD_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field';
 CONFIG.ATT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-att';
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
-const APP_VERSION = '3.7.0';
+const APP_VERSION = '3.9.0';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -460,7 +461,7 @@ const isAudit = () => S.role === 'akuntan';
 const canAudit = () => isApprover() || isAudit();
 // v36 (owner 2026-10-11: "the visits table … a copy for the manager, the accountant and the owner"): + the field page, read-only
 const AUDIT_VIEWS = ['reports', 'finance', 'gudang', 'history', 'purchases', 'products', 'customers', 'suppliers', 'retur', 'bank', 'cold', 'koreksi', 'invchg', 'approvals', 'shoplist', 'field', 'settings'];
-const AUDIT_ACTS = /^(go|nav-more|lock|logout-store|modal-close|refresh-data|toggle-lang|set-lang|login-.*|pin-.*|pc-.*|hist-.*|rep-.*|rp-.*|yr-.*|dr-.*|cust-open|cust-statement|cust-vcf|sp-open|sp-refresh|bk-csv|rc-print|printer-open|scanner-open|pu-confirm|rc-copy|rc-invoice|rc-sj|pu-doc|photo-zoom|photo-view|rt-tab|act-.*|outbox-open|bell|kas-refresh|apr-refresh|apr-decide|prod-new|field-rep|field-refresh|lead-photos|fd-.*|nt-.*|sd-new|sd-edit|bk-tab|bt-.*|fin-.*|gd-tab|gd-refresh|pk-.*|au-send|au-pdf)$/; // v79: au-send / au-pdf — the accountant sends the Audit harian too; v36: apr-decide — the accountant decides the shared manager-or-accountant requests (the server checks each one)
+const AUDIT_ACTS = /^(go|nav-more|lock|logout-store|modal-close|refresh-data|toggle-lang|set-lang|login-.*|pin-.*|pc-.*|hist-.*|rep-.*|rp-.*|yr-.*|dr-.*|cust-open|cust-statement|cust-vcf|sp-open|sp-refresh|bk-csv|rc-print|printer-open|scanner-open|pu-confirm|rc-copy|rc-invoice|rc-sj|pu-doc|photo-zoom|photo-view|rt-tab|act-.*|outbox-open|bell|kas-refresh|apr-refresh|apr-decide|prod-new|field-rep|field-refresh|lead-photos|fd-.*|nt-.*|sd-new|sd-edit|bk-tab|bt-.*|fin-.*|gd-tab|gd-refresh|pk-.*|au-send|au-pdf|hm-open)$/; // v81: hm-open — the cost list (only when the owner lets her see costs); v79: au-send / au-pdf — the accountant sends the Audit harian too; v36: apr-decide — the accountant decides the shared manager-or-accountant requests (the server checks each one)
 const prodById = id => S.products.find(p => p.id == id);
 const custById = id => id == null || id === '' ? null : S.customers.find(c => c.id == id);
 const settings = () => Object.assign({}, DEFAULT_SETTINGS, S.settings || {});
@@ -888,8 +889,11 @@ function lineCalc(line, cust) {
   const auto = (cust && cust.type === 'grosir') || (wmin > 0 && line.qty >= wmin) ? 'grosir' : 'eceran';
   let type = line.override || auto;
   if (type === 'grosir' && !(int(p.wholesale_price) > 0)) type = 'eceran';
-  const unit_price = type === 'grosir' ? int(p.wholesale_price) : int(p.retail_price);
-  return { p, type, auto, unit_price, total: Math.round(line.qty * unit_price), manual: !!line.override && line.override !== auto };
+  const sys_price = type === 'grosir' ? int(p.wholesale_price) : int(p.retail_price);
+  // v81 (staff 2026-12-08: «special prices for each item in invoices»): a price typed for this line of this invoice only
+  const special = line.price !== undefined && line.price !== null && line.price !== '' && int(line.price) > 0;
+  const unit_price = special ? int(line.price) : sys_price;
+  return { p, type, auto, unit_price, sys_price, special, total: Math.round(line.qty * unit_price), manual: !!line.override && line.override !== auto };
 }
 function cartView(c = S.cart) {
   const cust = custById(c.customer_id);
@@ -901,15 +905,20 @@ function cartView(c = S.cart) {
   const canSend = !!(cust && (normPhone(cust.phone) || cust.email)), firstSend = !!cust && !(num(cust.receipts_sent) >= 1);
   const send = canSend && (c.sendReceipt === undefined || c.sendReceipt === null ? firstSend : !!c.sendReceipt);
   const sendFee = send && !firstSend ? receiptFee() : 0;
-  const total = subtotal - discount + sendFee;
+  // v81 (staff: «notes for additional costs (ongkir)»): an extra cost on the bill with its note — never goods, never a discount
+  const extraFee = Math.max(0, moneyVal(c.fee || 0)), extraNote = extraFee > 0 ? feeNoteOf(c) : '';
+  const total = subtotal - discount + sendFee + extraFee;
   const typed = String(c.paid).trim() !== '';
   const paid = typed ? moneyVal(c.paid) : (c.method === 'hutang' ? 0 : total);
   const change = Math.max(0, paid - total), debt = Math.max(0, total - paid);
   const items = sum(c.lines, l => l.qty);
   let error = '';
   if (debt > 0 && !cust) error = c.method === 'hutang' ? t('pos.debt_needs_customer') : t('pos.partial_needs_customer');
-  return { cust, lines, subtotal, discount, total, paid, typed, change, debt, items, error, mem, memDisc, canSend, firstSend, send, sendFee };
+  return { cust, lines, subtotal, discount, total, paid, typed, change, debt, items, error, mem, memDisc, canSend, firstSend, send, sendFee, extraFee, extraNote };
 }
+const FEE_KINDS = ['ongkir', 'bongkar', 'lainnya'];
+/** The note kept with the extra cost: its kind (in Indonesian, as the records are) + what was typed. */
+const feeNoteOf = c => [tid('fee.k_' + (FEE_KINDS.includes(c.feeKind) ? c.feeKind : 'ongkir')), String(c.feeNote || '').replace(/\s+/g, ' ').trim()].filter(Boolean).join(' — ').slice(0, 120);
 /** Adds qty of p (scan, tap with "ask quantity" off); with set=true the line gets exactly qty (quantity sheet). */
 function addToCart(p, qty = 1, set = false) {
   if (!p) return;
@@ -1205,7 +1214,7 @@ function renderCart(flashId) {
           <button class="icon-btn ghost sm" data-act="line-del" data-i="${i}" aria-label="${esc(t('delete'))}">${ic('trash')}</button></div>
         <div class="bot">
           <div class="qty"><button data-act="qty-dec" data-i="${i}" aria-label="−">−</button><input type="text" inputmode="decimal" data-qty="${i}" value="${esc(fmtQtyInput(l.line.qty))}" aria-label="${esc(t('qty'))} ${esc(l.p.name)}"><button data-act="qty-inc" data-i="${i}" aria-label="+">+</button></div>
-          <span class="muted small num" data-ref="up">× ${fmtRp(l.unit_price)}</span>
+          <button type="button" class="up-btn num ${l.special ? 'special' : ''}" data-act="line-price" data-i="${i}" data-ref="up" title="${esc(t('lp.title'))}" aria-label="${esc(t('lp.title'))} ${esc(l.p.name)}">× ${fmtRp(l.unit_price)}</button>
           <button class="ptype ${l.type} ${l.manual ? 'manual' : ''}" data-act="ptype" data-i="${i}" data-ref="pt" title="${esc(t('pos.ptype_hint'))}">${esc(t(l.type))}</button>
         </div></div>`).join('') : `<div class="empty">${ic('cart')}<div>${esc(t('pos.cart_empty'))}</div><div class="small">${esc(t('pos.cart_empty_hint'))}</div></div>`}
     </div>
@@ -1214,6 +1223,9 @@ function renderCart(flashId) {
       <div class="sumrow" id="cart-mem" ${v.memDisc ? '' : 'hidden'}><span data-ref="memlabel">${v.mem ? esc(t('mem.cart_disc', { pct: v.mem.pct, n: v.mem.purchase_no })) : ''}</span><span class="num green" data-ref="memdisc">-${fmtRp(v.memDisc)}</span></div>
       ${v.canSend ? `<label class="check sumrow" id="cart-send-row" style="min-height:0;margin:2px 0"><input type="checkbox" id="cart-send" ${v.send ? 'checked' : ''}> <span class="grow">${esc(t('rs.send'))} <span class="small ${v.firstSend ? 'green' : 'muted'}" id="cart-send-fee">${esc(v.firstSend ? t('rs.free_first') : t('rs.fee', { n: fmtRp(receiptFee()) }))}</span></span></label>` : ''}
       <div class="sumrow"><label for="cart-disc">${esc(t('discount'))} (Rp)</label><input id="cart-disc" class="input num" inputmode="numeric" value="${c.discount ? esc(fmtNum(c.discount)) : ''}" placeholder="0"></div>
+      ${c.feeOpen || moneyVal(c.fee || 0) > 0 ? `<div class="feebox" id="cart-fee-box"><div class="row" style="gap:6px"><b class="grow small">${esc(t('fee.title'))}</b>${FEE_KINDS.map(x => `<button type="button" class="chip ${(FEE_KINDS.includes(c.feeKind) ? c.feeKind : 'ongkir') === x ? 'on' : ''}" style="min-height:28px;padding:0 9px;font-size:12.5px" data-act="fee-kind" data-k="${x}">${esc(t('fee.k_' + x))}</button>`).join('')}<button type="button" class="icon-btn ghost sm" data-act="fee-remove" id="cart-fee-x" aria-label="${esc(t('fee.remove'))}">${ic('x')}</button></div>
+        <div class="row" style="gap:6px;margin-top:6px"><input class="input num" id="cart-fee" inputmode="numeric" style="max-width:130px;min-height:38px" placeholder="0" aria-label="${esc(t('fee.title'))} (Rp)" value="${c.fee ? esc(fmtNum(moneyVal(c.fee))) : ''}"><input class="input grow" id="cart-fee-note" maxlength="80" style="min-height:38px" placeholder="${esc(t('fee.note_ph'))}" aria-label="${esc(t('fee.note'))}" value="${esc(c.feeNote || '')}"></div></div>`
+        : `<button type="button" class="btn xs" id="cart-fee-add" data-act="fee-open" style="align-self:flex-start;margin:2px 0">+ ${esc(t('fee.add'))}</button>`}
       <div class="badge red" id="cart-exit" hidden style="margin:2px 0">${ic('camera')} ${esc(t('exit.warn'))}</div>
       <div class="sumrow total"><span>${esc(t('total'))}</span><span class="num" data-ref="total" id="cart-total">${fmtRp(v.total)}</span></div>
       ${VOICE.on ? `<button class="btn sm mute-chip ${c.muted ? 'on' : ''}" id="pay-mute" data-act="sale-mute" aria-pressed="${c.muted ? 'true' : 'false'}" title="${esc(t(c.muted ? 'voice.unmute' : 'voice.mute'))}">${muteChipHtml()}</button>` : ''}
@@ -1254,7 +1266,7 @@ function refreshCartNumbers() {
   v.lines.forEach((l, i) => {
     const row = $(`.cline[data-line="${i}"]`); if (!row) return;
     $('[data-ref="lt"]', row).textContent = fmtRp(l.total);
-    $('[data-ref="up"]', row).textContent = '× ' + fmtRp(l.unit_price);
+    const up = $('[data-ref="up"]', row); up.textContent = '× ' + fmtRp(l.unit_price); up.classList.toggle('special', !!l.special);
     const pt = $('[data-ref="pt"]', row); pt.className = `ptype ${l.type} ${l.manual ? 'manual' : ''}`; pt.textContent = t(l.type);
   });
   const set = (r, txt) => { const e = $(`#cart [data-ref="${r}"]`); if (e) e.textContent = txt; };
@@ -1289,6 +1301,9 @@ function bindCartInputs() {
   });
   const disc = $('#cart-disc');
   disc.addEventListener('input', () => { S.cart.discount = moneyVal(disc.value); saveCart(); refreshCartNumbers(); });
+  const fee = $('#cart-fee'), feeNote = $('#cart-fee-note'); // v81
+  if (fee) fee.addEventListener('input', () => { S.cart.fee = fee.value.trim() === '' ? '' : String(moneyVal(fee.value)); saveCart(); refreshCartNumbers(); });
+  if (feeNote) feeNote.addEventListener('input', () => { S.cart.feeNote = feeNote.value.slice(0, 80); saveCart(); });
   const sendCb = $('#cart-send'); if (sendCb) sendCb.onchange = () => { S.cart.sendReceipt = sendCb.checked; saveCart(); refreshCartNumbers(); };
   disc.addEventListener('change', () => { disc.value = S.cart.discount ? fmtNum(S.cart.discount) : ''; });
   const promo = $('#cart-promo');
@@ -1635,6 +1650,32 @@ function checkout() {
   // no survey step here any more: the voice / manual survey live in the payment panel and never block paying
   doSave();
 }
+/* v81: the line's unit price opens "Harga khusus" — a price for this invoice only (the product keeps its own); below the system price it
+   counts as a discount on the server (the manager / owner sell at any price). */
+function openLinePrice(i) {
+  const line = S.cart.lines[i]; if (!line) return;
+  const l = cartView().lines[i]; if (!l) return;
+  const el = openModal({ title: t('lp.title'), id: 'lp-sheet', cls: 'narrow', body: `<div class="small muted">${esc(l.p.name)} · <span class="num">${esc(fmtQty(line.qty))} ${esc(l.p.unit || '')}</span></div>
+      <div class="sumrow" style="margin:8px 0"><span>${esc(t('lp.system'))} (${esc(t(l.type))})</span><b class="num" id="lp-sys">${fmtRp(l.sys_price)}</b></div>
+      <div class="field"><label class="f" for="lp-price">${esc(t('lp.price'))} (Rp)</label><input class="input num" id="lp-price" inputmode="numeric" autocomplete="off" value="${l.special ? esc(fmtNum(l.unit_price)) : ''}" placeholder="${esc(fmtNum(l.sys_price))}"></div>
+      <div class="sumrow"><span>${esc(t('lp.line_total'))}</span><b class="num" id="lp-total">${fmtRp(l.total)}</b></div>
+      <div class="small muted" id="lp-hint" role="status"></div>`,
+    foot: `${l.special ? `<button class="btn" id="lp-reset">${esc(t('lp.reset'))}</button>` : `<button class="btn" data-act="modal-close">${esc(t('cancel'))}</button>`}<button class="btn primary grow" id="lp-ok">${esc(t('save'))}</button>` });
+  const inp = $('#lp-price', el), tot = $('#lp-total', el), hint = $('#lp-hint', el);
+  const draw = () => {
+    const pr = moneyVal(inp.value), use = pr > 0 ? pr : l.sys_price;
+    tot.textContent = fmtRp(Math.round(line.qty * use));
+    hint.textContent = pr > 0 && pr < l.sys_price ? t('lp.below', { n: fmtPct((1 - pr / l.sys_price) * 100) }) : pr > l.sys_price ? t('lp.above') : '';
+  };
+  inp.addEventListener('input', draw);
+  const done = price => { const ln = S.cart.lines[i]; if (ln) { if (price > 0 && price !== l.sys_price) ln.price = price; else delete ln.price; saveCart(); } closeModal(); renderCart(); };
+  $('#lp-ok', el).onclick = () => done(moneyVal(inp.value));
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); done(moneyVal(inp.value)); } });
+  const rs = $('#lp-reset', el); if (rs) rs.onclick = () => done(0);
+  draw();
+  let typed = false; inp.addEventListener('input', () => { typed = true; }, { once: true });
+  setTimeout(() => { if (inp.isConnected && !typed) { inp.focus(); inp.select(); } }, 40); // never select over what is already being typed
+}
 function buildSaleRequest(v) {
   const c = S.cart, sv = c.survey;
   const manual = !!(sv && !sv.skipped && sv.consent), vo = c.voice && c.voice.consent ? c.voice : null;
@@ -1647,7 +1688,8 @@ function buildSaleRequest(v) {
     survey: manual ? sv.answers : [], survey_consent: manual || !!vo, survey_transcript: vo ? vsClean(vo.text) : '', // transcript only when a recording ran (v36: it starts by itself when paying)
     channel: c.channel || 'toko', promo_code: cleanPromo(c.promo),
     notes: c.notes || '',
-    ...(v.send ? { send_receipt: true } : {})
+    ...(v.send ? { send_receipt: true } : {}),
+    ...(v.extraFee > 0 ? { extra_fee: v.extraFee, extra_fee_note: v.extraNote } : {}) // v81
   };
 }
 function receiptFromCart(v, req) {
@@ -1655,7 +1697,7 @@ function receiptFromCart(v, req) {
     invoice_no: '', client_id: req.client_id, pending: false, sale_date: req.sale_date, sale_time: req.sale_time, cashier: S.user,
     customer_name: v.cust ? v.cust.name : t('pos.walkin'), customer_phone: v.cust ? v.cust.phone : '', customer_id: v.cust ? v.cust.id : null,
     lines: v.lines.map(l => ({ name: l.p.name, unit: l.p.unit || '', qty: roundQty(l.line.qty), unit_price: l.unit_price, price_type: l.type, line_total: l.total })),
-    subtotal: v.subtotal, discount: v.discount, send_fee: v.sendFee, total: v.total, method: S.cart.method, paid: v.paid, change: v.change, debt: v.debt, status: 'ok', promo_code: req.promo_code, channel: req.channel,
+    subtotal: v.subtotal, discount: v.discount, send_fee: v.sendFee, extra_fee: v.extraFee, extra_fee_note: v.extraNote, total: v.total, method: S.cart.method, paid: v.paid, change: v.change, debt: v.debt, status: 'ok', promo_code: req.promo_code, channel: req.channel,
     debt_after: v.cust ? int(v.cust.debt_balance) + v.debt : 0,
     recorded: !!(S.cart.voice && S.cart.voice.consent) // v36: the printed notice "Transaksi direkam untuk layanan & keamanan"
   };
@@ -1785,6 +1827,7 @@ function receiptLinesHTML(rc) {
     <div class="r2"><span>${esc(t('subtotal'))}</span><span>${esc(NF.format(rc.subtotal))}</span></div>
     ${rc.discount ? `<div class="r2"><span>${esc(t('discount'))}</span><span>-${esc(NF.format(rc.discount))}</span></div>` : ''}
     ${rc.send_fee ? `<div class="r2" data-send-fee><span>${esc(t('rs.fee_line'))}</span><span>${esc(NF.format(rc.send_fee))}</span></div>` : ''}
+    ${int(rc.extra_fee) ? `<div class="r2" id="rc-extrafee"><span>${esc(rc.extra_fee_note || t('fee.title'))}</span><span>${esc(NF.format(rc.extra_fee))}</span></div>` : ''}
     ${rc.promo_code ? `<div class="r2"><span>${esc(t('promo.title'))}</span><span>${esc(rc.promo_code)}</span></div>` : ''}
     <div class="r2 big"><span>${esc(t('total'))}</span><span>${esc(fmtRp(rc.total))}</span></div>
     <div class="r2"><span>${esc(t('rc.paid'))} (${esc(t('pm.' + rc.method))})</span><span>${esc(NF.format(rc.paid))}</span></div>
@@ -1810,6 +1853,7 @@ function receiptText(rc) {
   out.push(L2, `${t('subtotal')}: ${fmtRp(rc.subtotal)}`);
   if (rc.discount) out.push(`${t('discount')}: -${fmtRp(rc.discount)}`);
   if (rc.send_fee) out.push(`${t('rs.fee_line')}: ${fmtRp(rc.send_fee)}`);
+  if (int(rc.extra_fee)) out.push(`${rc.extra_fee_note || t('fee.title')}: ${fmtRp(rc.extra_fee)}`);
   out.push(`*${t('total')}: ${fmtRp(rc.total)}*`, `${t('rc.paid')} (${t('pm.' + rc.method)}): ${fmtRp(rc.paid)}`);
   (rc.parts || []).forEach(x => out.push(`  ${t('pm.' + x.m)}: ${fmtRp(x.a)}`));
   if (rc.change) out.push(`${t('pos.change')}: ${fmtRp(rc.change)}`);
@@ -2315,7 +2359,8 @@ function drawApprovals() {
   const box = $('#apr-list'); if (!box) return;
   const sig = AP.list.map(a => a.request_id + (a.can_decide === false ? '-' : '+')).join('|') + '#' + S.lang + '#' + S.user; // a new login may decide what the last one could only see
   if (box.dataset.sig === sig && box.querySelector('.apr-card, .empty')) return; // unchanged: keep typed notes
-  const notes = {}, rkq = {}; $$('.apr-card', box).forEach(c => { notes[c.dataset.req] = $('[data-note]', c).value; if ($('[data-rk-to]', c)) rkq[c.dataset.req] = [$('[data-rk-to]', c).value, $('[data-rk-from]', c).value]; });
+  // v81: a pay plan's ticks survive a poll too (an item the owner dropped must not come back ticked and be authorized); only ticks he could change count
+  const notes = {}, rkq = {}, ppk = {}; $$('.apr-card', box).forEach(c => { notes[c.dataset.req] = $('[data-note]', c).value; if ($('[data-rk-to]', c)) rkq[c.dataset.req] = [$('[data-rk-to]', c).value, $('[data-rk-from]', c).value]; const pp = $$('[data-pp-item]', c).filter(x => !x.disabled); if (pp.length) ppk[c.dataset.req] = Object.fromEntries(pp.map(x => [x.dataset.idx, x.checked])); });
   box.dataset.sig = sig;
   box.innerHTML = AP.list.length ? AP.list.map(a => {
     const can = a.can_decide !== false;
@@ -2325,7 +2370,7 @@ function drawApprovals() {
       <div class="row" style="margin-top:10px;justify-content:flex-end">${can ? '' : `<span class="badge gold grow" style="justify-content:center" data-owner-only>${ic('lock')} ${esc(t(a.kind === 'opname' ? (a.approver_role === 'owner' ? 'gd.needs_owner' : 'gd.needs_mgr') : a.kind === 'void' && a.approver_role !== 'owner' && !voidOldDate(a, aprPayload(a)) && String(a.cashier).toLowerCase() === String(S.user).toLowerCase() ? 'apr.own_req' : 'apr.owner_only'))}</span>`}
         <button class="btn danger" data-act="apr-decide" data-d="rejected" data-id="${esc(a.request_id)}" ${can ? '' : 'disabled'}>${esc(t('apr.reject'))}</button><button class="btn primary" data-act="apr-decide" data-d="approved" data-id="${esc(a.request_id)}" ${can ? '' : 'disabled'}>${esc(t('apr.approve'))}</button></div>
     </div>`; }).join('') : `<div class="empty">${ic('check')}<div>${esc(t('apr.none'))}</div></div>`;
-  $$('.apr-card', box).forEach(c => { if (notes[c.dataset.req]) $('[data-note]', c).value = notes[c.dataset.req]; if (rkq[c.dataset.req]) { $('[data-rk-to]', c).value = rkq[c.dataset.req][0]; $('[data-rk-from]', c).value = rkq[c.dataset.req][1]; } if (c.dataset.kind === 'repack') bindRepackCard(c); }); // v38: typed quantities survive a poll
+  $$('.apr-card', box).forEach(c => { if (notes[c.dataset.req]) $('[data-note]', c).value = notes[c.dataset.req]; if (rkq[c.dataset.req]) { $('[data-rk-to]', c).value = rkq[c.dataset.req][0]; $('[data-rk-from]', c).value = rkq[c.dataset.req][1]; } if (ppk[c.dataset.req]) $$('[data-pp-item]', c).forEach(x => { if (!x.disabled && x.dataset.idx in ppk[c.dataset.req]) x.checked = ppk[c.dataset.req][x.dataset.idx]; }); if (c.dataset.kind === 'repack') bindRepackCard(c); }); // v38: typed quantities survive a poll
 }
 async function decideApproval(id, decision, btn) {
   const card = btn.closest('.apr-card');
@@ -2568,7 +2613,8 @@ function drawExpenseList() {
 }
 async function saveExpense() {
   const err = $('#ex-err'), btn = $('#ex-save');
-  const data = { expense_date: $('#ex-date').value || today(), category: $('#ex-cat').value, amount: moneyVal($('#ex-amt').value), note: $('#ex-note').value.trim(), paid_from: ($('#ex-from .on') || { dataset: { f: 'lain' } }).dataset.f };
+  if (!EX.cid) EX.cid = uuid(); // v81: this entry's id — tapping Simpan again after a slow answer never records it twice
+  const data = { client_id: EX.cid, expense_date: $('#ex-date').value || today(), category: $('#ex-cat').value, amount: moneyVal($('#ex-amt').value), note: $('#ex-note').value.trim(), paid_from: ($('#ex-from .on') || { dataset: { f: 'lain' } }).dataset.f };
   if (!(data.amount > 0)) { err.textContent = t('cust.amount_invalid'); $('#ex-amt').focus(); return; }
   const ls = expTypedLines();
   if (ls.some(l => !String(l.name || '').trim() || !(num(l.qty) > 0))) { err.textContent = t('ex.line_bad'); return; }
@@ -2577,7 +2623,7 @@ async function saveExpense() {
   btn.disabled = true; err.textContent = '';
   try {
     await api('save_expense', data);
-    EX.lines = [];
+    EX.lines = []; EX.cid = '';
     store.set('expense_draft', { date: data.expense_date, category: data.category, amount: '', note: '', lines: [] });
     if (data.paid_from === 'kas') refreshData(true);
     Object.keys(salesCache).forEach(k => delete salesCache[k]);
@@ -2827,6 +2873,7 @@ function shiftTable(list, id) {
     ${rows.map(x => `<tr data-shift="${esc(x.shift_id)}" class="${x.difference ? 'diff' : ''}"><td class="num">${esc(fmtDate(x.shift_date))}</td><td>${esc(x.cashier)} ${x.status === 'open' ? `<span class="badge amber">${esc(t('shift.status_open'))}</span>` : ''}</td><td class="num hide-phone">${esc(jktTime(x.opened_at))}–${x.closed_at ? esc(jktTime(x.closed_at)) : '…'}</td><td class="r num hide-phone">${x.sales_count != null ? fmtNum(x.sales_count) : '—'}</td><td class="r num">${x.expected_cash != null ? fmtRp(x.expected_cash) : '—'}</td><td class="r num">${x.counted_cash != null ? fmtRp(x.counted_cash) : '—'}</td><td class="r num">${diffCell(x.difference)}</td></tr>`).join('') || `<tr><td colspan="7" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
 }
 function openCashMove(type) {
+  const cmCid = uuid(); // v81: a resend is recorded once
   const el = openModal({
     title: type === 'in' ? t('shift.cash_in') : t('shift.cash_out'), cls: 'narrow',
     body: `<div class="field"><label class="f" for="cm-amt">${esc(t('amount'))} (Rp)</label><input class="input num" id="cm-amt" inputmode="numeric" autofocus style="font-size:20px;font-weight:800"></div>
@@ -2838,7 +2885,7 @@ function openCashMove(type) {
     if (!(amount > 0)) { err.textContent = t('cust.amount_invalid'); return; }
     if (!note) { err.textContent = t('required') + ': ' + t('notes'); return; }
     $('#cm-ok', el).disabled = true;
-    try { const r = await api('cash_move', { type, amount, note }); if (r.shift) S.shift = r.shift; saveCache(); closeModal(); toast(t('saved'), 'ok'); if (S.view === 'kas') RENDER.kas(); }
+    try { const r = await api('cash_move', { client_id: cmCid, type, amount, note }); if (r.shift) S.shift = r.shift; saveCache(); closeModal(); toast(t('saved'), 'ok'); if (S.view === 'kas') RENDER.kas(); }
     catch (e) { err.textContent = errMsg(e); $('#cm-ok', el).disabled = false; }
   };
 }
@@ -3897,17 +3944,23 @@ async function loadFieldPanel(from, to) {
 function photoZoom(src) { openModal({ title: t('field.photo'), cls: 'narrow', body: `<img src="${esc(src)}" alt="" style="width:100%;border-radius:10px">` }); }
 
 /* ========== Products ========== */
-const PR = { q: '', cat: '', low: false, inactive: false };
+const PR = { q: '', cat: '', low: false, inactive: false, ksHid: false };
+/* v81 (staff 2026-12-08: «a checkbox to choose which products are displayed in the cashier menu … in stock checked, out of stock
+   unchecked … hidden products must still remain in the product management menu»): the owner and the manager tick each product's
+   "Kasir"; one tap shows only what has stock. Unticked = gone from Khair Kasir's product grid only (a scan still sells it). */
+const canKasirShow = () => isOwner() || S.role === 'manager';
 RENDER.products = function () {
   const own = isOwner();
   const v = $('#view-products');
   v.innerHTML = `<div class="view-head"><h1>${esc(t('nav.products'))}</h1>
-      ${own ? `<button class="btn" data-act="import-csv">${ic('upload')} ${esc(t('imp.button'))}</button>` : ''}${canAudit() ? `<button class="btn primary" data-act="prod-new">${ic('plus')} ${esc(t('prod.new'))}</button>` : ''}</div>
+      ${canSeeCost() ? `<button class="btn" data-act="hm-open" id="hm-open">${ic('list')} ${esc(t('hm.btn'))}</button>` : ''}${own ? `<button class="btn" data-act="import-csv">${ic('upload')} ${esc(t('imp.button'))}</button>` : ''}${canAudit() ? `<button class="btn primary" data-act="prod-new">${ic('plus')} ${esc(t('prod.new'))}</button>` : ''}</div>
     <div class="toolbar">
       <input class="input" id="pr-q" type="search" placeholder="${esc(t('prod.search_ph'))}" value="${esc(PR.q)}" aria-label="${esc(t('prod.search_ph'))}">
       <select class="input" id="pr-cat" aria-label="${esc(t('category'))}"><option value="">${esc(t('all_categories'))}</option>${categories().map(c => `<option ${PR.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
       <label class="check" style="min-height:0"><input type="checkbox" id="pr-low" ${PR.low ? 'checked' : ''}> ${esc(t('prod.low_only'))}</label>
       ${own ? `<label class="check" style="min-height:0"><input type="checkbox" id="pr-inact" ${PR.inactive ? 'checked' : ''}> ${esc(t('prod.show_inactive'))}</label>` : ''}
+      ${canKasirShow() ? `<label class="check" style="min-height:0"><input type="checkbox" id="pr-kshid" ${PR.ksHid ? 'checked' : ''}> ${esc(t('ks.only_hidden'))}</label>
+      <button class="btn sm" data-act="ks-auto" id="ks-auto" title="${esc(t('ks.auto_hint'))}">${ic('check')} ${esc(t('ks.auto'))}</button>` : ''}
     </div>
     <div id="pr-list"></div>`;
   const q = $('#pr-q');
@@ -3915,6 +3968,7 @@ RENDER.products = function () {
   $('#pr-cat').onchange = e => { PR.cat = e.target.value; drawProducts(); };
   $('#pr-low').onchange = e => { PR.low = e.target.checked; drawProducts(); };
   if (own) $('#pr-inact').onchange = e => { PR.inactive = e.target.checked; drawProducts(); };
+  const kh = $('#pr-kshid'); if (kh) kh.onchange = e => { PR.ksHid = e.target.checked; drawProducts(); };
   drawProducts();
   loadProductImages(S.products).then(ch => { if (ch && S.view === 'products') drawProducts(); });
 };
@@ -3924,12 +3978,13 @@ function drawProducts() {
   const own = isOwner();
   let list = filterProducts(PR.q, PR.cat, { includeInactive: own && PR.inactive });
   if (PR.low) list = list.filter(isLow);
-  const shown = list.slice(0, 400);
+  if (PR.ksHid && canKasirShow()) list = list.filter(p => p.kasir_hide === true);
+  const shown = list.slice(0, 400), ks = canKasirShow();
   $('#pr-list').innerHTML = `<p class="muted small">${esc(t('n_products', { n: list.length }))}</p>
     <div class="tbl-wrap"><table class="tbl" id="prod-table"><thead><tr>
       <th>${esc(t('product'))}</th><th class="hide-phone">${esc(t('category'))}</th>
       ${canSeeCost() ? `<th class="r" data-col="cost">${esc(t('cost'))}</th>` : ''}
-      <th class="r">${esc(t('eceran'))}</th><th class="r">${esc(t('grosir'))}</th><th class="r">${esc(t('stock'))}</th><th></th></tr></thead>
+      <th class="r">${esc(t('eceran'))}</th><th class="r">${esc(t('grosir'))}</th><th class="r">${esc(t('stock'))}</th>${ks ? `<th data-col="kasir" title="${esc(t('ks.col_hint'))}">${esc(t('ks.col'))}</th>` : ''}<th></th></tr></thead>
     <tbody>${shown.map(p => `<tr class="${own ? 'click' : ''}" ${own ? `data-act="prod-edit" data-id="${esc(p.id)}"` : ''} data-pid="${esc(p.id)}">
       <td><div class="row" style="align-items:flex-start">${productImg(p) ? `<img class="pthumb" src="${esc(productImg(p))}" alt="">` : (p.image_updated ? '<span class="pthumb"></span>' : '')}<div><b>${esc(p.name)}</b>${p.active === false ? ` <span class="badge gray">${esc(t('inactive'))}</span>` : ''}${p.review ? ` <span class="badge amber" data-new-check title="${esc(t('newp.badge_hint'))}">${esc(t('newp.badge'))}</span>` : ''}<div class="small muted">${esc(p.sku || '—')} · ${esc(p.unit || '')}</div></div></div></td>
       <td class="hide-phone">${esc(p.category || '')}</td>
@@ -3937,8 +3992,70 @@ function drawProducts() {
       <td class="r num">${fmtRp(p.retail_price)}</td>
       <td class="r num">${int(p.wholesale_price) ? fmtRp(p.wholesale_price) + `<div class="small muted">≥ ${fmtQty(p.wholesale_min_qty)}</div>` : '—'}</td>
       <td class="r num"><b class="${isLow(p) || prodExpState(p) === 'expired' || prodExpState(p) === 'soon' ? 'red' : ''}">${fmtQty(p.stock)}</b><div class="small muted">min ${fmtQty(p.min_stock)}</div>${prodExpBadge(p)}</td>
+      ${ks ? `<td>${isMatProd(p) ? '' : `<button class="ks-chip ${p.kasir_hide === true ? '' : 'on'}" data-act="ks-toggle" data-id="${esc(p.id)}" aria-pressed="${p.kasir_hide !== true}" aria-label="${esc(t('ks.col_hint'))} ${esc(p.name)}">${p.kasir_hide === true ? '☐' : '☑'} <span>${esc(t(p.kasir_hide === true ? 'ks.off' : 'ks.on'))}</span></button>`}</td>` : ''}
       <td class="r" style="white-space:nowrap">${(own || S.role === 'manager') && looseUnit(p.unit) ? `<button class="btn xs ${p.loose === true ? 'primary' : ''}" data-act="loose-toggle" data-id="${esc(p.id)}" aria-pressed="${p.loose === true}" title="${esc(t('loose.title'))}">⚖ ${esc(t('loose.btn'))}</button> ` : ''}${isApprover() ? `<button class="icon-btn sm" data-act="prod-photo" data-id="${esc(p.id)}" title="${esc(t('img.title'))}" aria-label="${esc(t('img.title'))}">${ic('camera')}</button> ` : ''}${own || S.role === 'manager' ? `<button class="btn xs" data-act="stock-adj" data-id="${esc(p.id)}">${esc(t('prod.adjust'))}</button>` : ''}${own || isAudit() ? '' : `${S.role === 'manager' ? ' ' : ''}<button class="btn xs" data-act="price-change" data-id="${esc(p.id)}">${ic('tag')} ${esc(t('price.title'))}</button>`}</td>
-    </tr>`).join('') || `<tr><td colspan="7" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
+    </tr>`).join('') || `<tr><td colspan="8" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
+}
+/* v81 (staff 2026-12-08: «there is no list of product purchase prices (harga modal) … after inputting incoming goods, the purchase price
+   does not appear»): "Daftar harga modal" — every product's cost (the weighted average the goods-in keeps), its last goods-in (date,
+   supplier, price on the note) of the last 365 days, the selling price and the margin; products without a cost stand out. For whoever
+   sees costs (the owner; the manager / accountant when the owner allows it). Read once when opened (list_purchases, light). */
+const HMC = { q: '', zero: false, last: null, err: '' };
+const HM_SKIP = /^(KEMAS ULANG|STOK OPNAME|PENYESUAIAN)/i;
+function hmRows() {
+  const q = norm(HMC.q), last = HMC.last || {};
+  return S.products.filter(p => p.active !== false && (!q || norm(p.name + ' ' + (p.sku || '') + ' ' + (p.category || '')).includes(q)))
+    .map(p => { const lp = last[String(p.id)] || null, cost = int(p.cost_price), sell = int(p.retail_price); return { p, cost, sell, lp, margin: sell > 0 && cost > 0 ? (sell - cost) / sell * 100 : null }; })
+    .filter(r => !HMC.zero || !(r.cost > 0))
+    .sort((a, b) => (a.cost > 0) - (b.cost > 0) || a.p.name.localeCompare(b.p.name));
+}
+function drawCostList() {
+  const box = $('#hm-list'); if (!box) return;
+  const rows = hmRows(), zero = S.products.filter(p => p.active !== false && !(int(p.cost_price) > 0)).length;
+  $('#hm-sum').textContent = t('hm.sum', { n: rows.length, z: zero });
+  box.innerHTML = `${HMC.err ? `<div class="notice red small">${esc(HMC.err)}</div>` : ''}<div class="tbl-wrap"><table class="tbl" id="hm-table"><thead><tr><th>${esc(t('product'))}</th><th class="r">${esc(t('hm.cost'))}</th><th>${esc(t('hm.last'))}</th><th class="r">${esc(t('eceran'))}</th><th class="r">${esc(t('hm.margin'))}</th></tr></thead><tbody>
+    ${rows.slice(0, 600).map(r => `<tr data-pid="${esc(r.p.id)}" class="${r.cost > 0 ? '' : 'hm-zero'}"><td><b>${esc(r.p.name)}</b><div class="small muted">${esc(r.p.sku || '—')} · ${esc(r.p.unit || 'pcs')}</div></td>
+      <td class="r num" data-c="cost">${r.cost > 0 ? fmtRp(r.cost) : `<span class="badge red">${esc(t('hm.no_cost'))}</span>`}</td>
+      <td class="small" data-c="last">${r.lp ? `<b class="num">${fmtRp(r.lp.cost_price)}</b> · ${esc(fmtDate(r.lp.purchase_date))}<div class="muted">${esc(r.lp.supplier || '—')}</div>` : HMC.last ? `<span class="muted">${esc(t('hm.no_in'))}</span>` : '…'}</td>
+      <td class="r num">${r.sell ? fmtRp(r.sell) : '—'}</td>
+      <td class="r num ${r.margin !== null && r.margin < 0 ? 'red' : ''}" data-c="margin">${r.margin === null ? '—' : fmtPct(r.margin)}</td></tr>`).join('') || `<tr><td colspan="5" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
+}
+async function openCostList() {
+  if (!canSeeCost()) { toast(t('ro.denied'), 'warn'); return; }
+  const el = openModal({ title: t('hm.title'), id: 'hm-modal', cls: 'wide', body: `<p class="small muted" style="margin-top:0">${esc(t('hm.hint'))}</p>
+    <div class="toolbar"><input class="input" id="hm-q" type="search" placeholder="${esc(t('prod.search_ph'))}" aria-label="${esc(t('prod.search_ph'))}" value="${esc(HMC.q)}">
+      <label class="check" style="min-height:0"><input type="checkbox" id="hm-zero" ${HMC.zero ? 'checked' : ''}> ${esc(t('hm.only_zero'))}</label>
+      <button class="btn sm" id="hm-csv">${ic('download')} CSV</button></div>
+    <p class="small muted" id="hm-sum"></p><div id="hm-list"></div>`, foot: `<button class="btn primary" data-act="modal-close">${esc(t('close'))}</button>` });
+  const q = $('#hm-q', el); q.addEventListener('input', debounce(() => { HMC.q = q.value; drawCostList(); }, 120));
+  $('#hm-zero', el).onchange = e => { HMC.zero = e.target.checked; drawCostList(); };
+  $('#hm-csv', el).onclick = () => {
+    const rows = hmRows(); if (!rows.length) { toast(t('no_data'), 'warn'); return; }
+    gdCsvSave(`harga-modal-${today()}.csv`, [['sku', 'produk', 'satuan', 'harga_modal', 'masuk_terakhir_tanggal', 'masuk_terakhir_pemasok', 'masuk_terakhir_harga', 'harga_eceran', 'margin_persen'].join(';')]
+      .concat(rows.map(r => [csvCell(r.p.sku || ''), csvCell(r.p.name), csvCell(r.p.unit || ''), csvCell(r.cost), csvCell(r.lp ? r.lp.purchase_date : ''), csvCell(r.lp ? r.lp.supplier || '' : ''), csvCell(r.lp ? r.lp.cost_price : ''), csvCell(r.sell), csvCell(r.margin === null ? '' : String(Math.round(r.margin * 10) / 10).replace('.', ','))].join(';'))));
+  };
+  drawCostList();
+  try {
+    const r = await api('list_purchases', { from: addDays(today(), -365), to: today() });
+    const last = {};
+    (r.purchases || []).forEach(x => {
+      if (!(num(x.qty) > 0) || !(int(x.cost_price) > 0) || HM_SKIP.test(String(x.supplier || ''))) return;
+      const k = String(x.product_id), cur = last[k];
+      if (!cur || String(x.purchase_date) > String(cur.purchase_date) || (x.purchase_date === cur.purchase_date && int(x.id) > int(cur.id))) last[k] = x;
+    });
+    HMC.last = last; HMC.err = '';
+  } catch (e) { HMC.last = HMC.last || {}; HMC.err = errMsg(e); }
+  drawCostList();
+}
+/** Sends [{id, show}] in parts of 500 (the server's limit); the products here follow what the server changed. */
+async function sendKasirShow(items) {
+  let shown = 0, hidden = 0;
+  for (let i = 0; i < items.length; i += 500) {
+    const r = await api('set_kasir_show', { items: items.slice(i, i + 500) });
+    (r.changed || []).forEach(x => { const p = prodById(x.id); if (p) p.kasir_hide = x.kasir_hide === true; });
+    shown += int(r.shown); hidden += int(r.hidden);
+  }
+  return { shown, hidden };
 }
 function productForm(p, fromInvoice) {
   const isNew = !p.id, req = fromInvoice ? ' *' : '';
@@ -4211,7 +4328,7 @@ function rcFromSale(sale, items) {
   return {
     invoice_no: sale.invoice_no, client_id: sale.client_id, pending: false, sale_date: sale.sale_date, sale_time: sale.sale_time, cashier: sale.cashier,
     customer_name: sale.customer_name || t('pos.walkin'), customer_phone: cust ? cust.phone : '', customer_id: sale.customer_id,
-    lines: lines.length ? lines : (local ? local.lines : []), subtotal: int(sale.subtotal), discount: int(sale.discount), send_fee: int(sale.send_fee), total: int(sale.total),
+    lines: lines.length ? lines : (local ? local.lines : []), subtotal: int(sale.subtotal), discount: int(sale.discount), send_fee: int(sale.send_fee), extra_fee: int(sale.extra_fee), extra_fee_note: sale.extra_fee_note || '', total: int(sale.total),
     method: sale.payment_method, parts: sale.payment_method === 'campur' && window.KPay ? KPay.lines(sale) : null,
     paid: local ? local.paid : int(sale.paid_amount), change: local ? local.change : 0, debt: int(sale.debt_amount), status: sale.status || 'ok', debt_after: 0, void_reason: sale.void_reason,
     approved_by: sale.approved_by || '', exit_required: !!sale.exit_photo, exit_photo: sale.exit_photo && sale.exit_photo !== 'required' ? sale.exit_photo : '', exit_match: sale.exit_match || (local && local.exit_match) || '', exit_result: local && local.exit_result
@@ -5705,6 +5822,31 @@ const ACT = {
   /* products */
   'import-csv': () => openImport(),
   'prod-new': () => openProductEditor(null),
+  'line-price': el => openLinePrice(+el.dataset.i),
+  'hm-open': () => openCostList(),
+  'fee-open': () => { S.cart.feeOpen = true; saveCart(); renderCart(); const a = $('#cart-fee'); if (a) a.focus(); },
+  'fee-remove': () => { S.cart.feeOpen = false; S.cart.fee = ''; S.cart.feeNote = ''; S.cart.feeKind = ''; saveCart(); renderCart(); },
+  'fee-kind': el => { S.cart.feeKind = el.dataset.k; saveCart(); $$('#cart [data-act="fee-kind"]').forEach(b => b.classList.toggle('on', b === el)); },
+  'ks-toggle': async el => {
+    const p = prodById(el.dataset.id); if (!p || !canKasirShow()) return;
+    const show = p.kasir_hide === true;
+    el.disabled = true;
+    try { await sendKasirShow([{ id: p.id, show }]); toast(t(show ? 'ks.shown_one' : 'ks.hidden_one', { name: p.name }), 'ok'); }
+    catch (e) { toast(errMsg(e), 'err'); }
+    drawProducts();
+  },
+  'ks-auto': async () => {
+    if (!canKasirShow()) return;
+    const list = S.products.filter(p => p.active !== false && !isMatProd(p));
+    const items = list.map(p => ({ id: p.id, show: num(p.stock) > 0 })).filter(x => (prodById(x.id).kasir_hide === true) === x.show);
+    const nShow = items.filter(x => x.show).length, nHide = items.length - nShow;
+    if (!items.length) { toast(t('ks.auto_none'), 'ok'); return; }
+    const c = await confirmBox(t('ks.auto_confirm', { show: nShow, hide: nHide }), { ok: t('ks.auto_go') });
+    if (!c.ok) return;
+    try { const r = await sendKasirShow(items); toast(t('ks.auto_done', { show: r.shown, hide: r.hidden }), 'ok', 4000); }
+    catch (e) { toast(errMsg(e), 'err', 5000); }
+    if (S.view === 'products') drawProducts();
+  },
   'loose-toggle': async el => { // v52: the owner / manager marks goods shown loose (the cashier types the grams)
     const p = prodById(el.dataset.id); if (!p) return;
     el.disabled = true;
@@ -8146,7 +8288,7 @@ async function openPayForm(kind, party, opts = {}) {
   const isCust = kind === 'customer';
   const plan = opts.plan_request_id ? { plan_request_id: opts.plan_request_id, item_index: opts.item_index } : null;
   const preAmt = isCust ? party.debt_balance : (opts.amount != null ? opts.amount : '');
-  const P = { photo_id: '', slip: null, method: isCust ? 'tunai' : 'transfer', ui: null, docs: [], scanning: false, serverMM: null };
+  const P = { photo_id: '', slip: null, method: isCust ? 'tunai' : 'transfer', ui: null, docs: [], scanning: false, serverMM: null, cid: uuid() }; // v81: cid — a resent payment is recorded once
   const accs = bankAccountsList().filter(a => a.active !== false);
   const el = openModal({
     title: isCust ? t('cust.receive') : t('sp.pay'), id: 'pay-modal',
@@ -8234,7 +8376,7 @@ async function openPayForm(kind, party, opts = {}) {
     const mmOn = !$('#py-mm', el).hidden, reason = $('#py-reason', el).value.trim();
     if (mmOn && !reason) { err.textContent = t('pay.mm_need'); $('#py-reason', el).focus(); return; }
     const data = { amount, method: P.method, note: $('#py-note', el).value.trim(), pay_date: $('#py-date', el).value || today() };
-    if (isCust) data.customer_id = party.id; else data.supplier = party.name;
+    if (isCust) { data.customer_id = party.id; data.client_id = P.cid; } else data.supplier = party.name;
     if (P.method !== 'tunai') { const b = $('#py-bank', el).value.trim(), r = $('#py-ref', el).value.trim(), a = $('#py-acc', el).value; if (b) data.bank = b; if (r) data.transfer_ref = r; if (a) data.account_id = a; }
     if (!isCust) data.paid_from = P.method === 'tunai' ? (($('#py-from .on', el) || { dataset: { f: 'lain' } }).dataset.f) : 'lain';
     if (plan) { data.plan_request_id = plan.plan_request_id; data.item_index = plan.item_index; }
@@ -8391,7 +8533,7 @@ async function openProposePayment(prefill) {
     row.className = 'card pad pp-row'; row.style.marginBottom = '8px';
     row.innerHTML = `<div class="grid2"><div class="field"><label class="f">${esc(t('pp.supplier'))}</label><input class="input" data-pp-sup list="dl-pp-sup" autocomplete="off" value="${esc(sup || '')}"></div>
         <div class="field"><label class="f">${esc(t('pp.amount'))}</label><input class="input num" data-pp-amt inputmode="numeric"></div></div>
-      <div class="grid2"><div class="field"><label class="f">${esc(t('pp.priority'))}</label><input class="input num" data-pp-pri inputmode="numeric" value="${i}" placeholder="${esc(t('pp.priority_ph'))}"></div>
+      <div class="grid2"><div class="field"><label class="f">${esc(t('pp.priority'))}</label><input class="input num" data-pp-pri data-plain inputmode="numeric" value="${i}" placeholder="${esc(t('pp.priority_ph'))}"></div>
         <div class="field"><label class="f">${esc(t('pp.note'))}</label><input class="input" data-pp-note maxlength="200"></div></div>
       <div class="row" style="justify-content:flex-end"><button type="button" class="btn xs danger" data-act="pp-del">${ic('trash')} ${esc(t('delete'))}</button></div>`;
     rowsBox.appendChild(row);
@@ -8863,7 +9005,7 @@ function dsProductsHTML() {
 function dsInvoiceBody(x, D) {
   const lines = D.items.filter(i => i.invoice_no === x.invoice_no);
   return `<table class="tbl" style="margin:6px 0"><tbody>${lines.map(i => `<tr><td>${esc(i.name)}${i.price_type === 'grosir' ? ` <span class="badge">${esc(t('type.grosir'))}</span>` : ''}</td><td class="r num">${fmtQty(i.qty)} × ${fmtRp(i.unit_price)}</td><td class="r num">${fmtRp(i.line_total)}</td></tr>`).join('')}</tbody></table>
-    <div class="small">${int(x.discount) ? `${esc(t('discount'))} −${fmtRp(x.discount)} · ` : ''}${int(x.send_fee) ? `${esc(t('rs.fee_line'))} ${fmtRp(x.send_fee)} · ` : ''}<b>${esc(t('total'))} ${fmtRp(int(x.total))}</b> · ${esc(dsMethod(x))}${int(x.debt_amount) ? ` · <span class="red">${esc(t('pm.hutang'))} ${fmtRp(x.debt_amount)}</span>` : ''}</div>
+    <div class="small">${int(x.discount) ? `${esc(t('discount'))} −${fmtRp(x.discount)} · ` : ''}${int(x.send_fee) ? `${esc(t('rs.fee_line'))} ${fmtRp(x.send_fee)} · ` : ''}${int(x.extra_fee) ? `<span data-extra-fee>${esc(x.extra_fee_note || t('fee.title'))} ${fmtRp(x.extra_fee)}</span> · ` : ''}<b>${esc(t('total'))} ${fmtRp(int(x.total))}</b> · ${esc(dsMethod(x))}${int(x.debt_amount) ? ` · <span class="red">${esc(t('pm.hutang'))} ${fmtRp(x.debt_amount)}</span>` : ''}</div>
     <div class="row wrap" style="gap:6px;margin-top:6px"><button class="btn xs" data-act="hist-open" data-inv="${esc(x.invoice_no)}">${ic('list')} ${esc(t('ds.open_rc'))}</button></div>`;
 }
 function dsInvoicesHTML() {
@@ -8889,7 +9031,7 @@ function dsPrint() {
     <h3>${esc(t('ds.invoices', { n: fmtNum(Object.keys(D.ok).length) }))}</h3>
     ${D.sales.map(x => `<table style="margin-bottom:8px"><tr><th colspan="3" style="text-align:start">${esc(dsTime(x))} · ${esc(x.invoice_no)} · ${esc(x.cashier || '')}${x.customer_name ? ' · ' + esc(x.customer_name) : ''}${x.status === 'void' ? ' · ' + esc(t('ds.void')) : ''}</th></tr>
       ${D.items.filter(i => i.invoice_no === x.invoice_no).map(i => `<tr><td>${esc(i.name)}</td><td class="r">${fmtQty(i.qty)} × ${fmtRp(i.unit_price)}</td><td class="r">${fmtRp(i.line_total)}</td></tr>`).join('')}
-      <tr><td>${int(x.discount) ? esc(t('discount')) + ' −' + fmtRp(x.discount) : ''}${int(x.send_fee) ? ' · ' + esc(t('rs.fee_line')) + ' ' + fmtRp(x.send_fee) : ''}</td><td class="r">${esc(dsMethod(x))}${int(x.debt_amount) ? ' · ' + esc(t('pm.hutang')) + ' ' + fmtRp(x.debt_amount) : ''}</td><td class="r"><b>${fmtRp(int(x.total))}</b></td></tr></table>`).join('')}</div>`;
+      <tr><td>${int(x.discount) ? esc(t('discount')) + ' −' + fmtRp(x.discount) : ''}${int(x.send_fee) ? ' · ' + esc(t('rs.fee_line')) + ' ' + fmtRp(x.send_fee) : ''}${int(x.extra_fee) ? ' · ' + esc(x.extra_fee_note || t('fee.title')) + ' ' + fmtRp(x.extra_fee) : ''}</td><td class="r">${esc(dsMethod(x))}${int(x.debt_amount) ? ' · ' + esc(t('pm.hutang')) + ' ' + fmtRp(x.debt_amount) : ''}</td><td class="r"><b>${fmtRp(int(x.total))}</b></td></tr></table>`).join('')}</div>`;
   printHTML(html, 'size:A4;margin:12mm');
 }
 /** CSV (Excel): every invoice line of the day, or every product of the day. */
@@ -9436,7 +9578,7 @@ function settingsExtraHTML() {
       <div class="red" id="st-report-err"></div><button class="btn primary" data-act="set-save-report">${esc(t('save'))}</button></div></div>
     ${auwaPanelHTML()}
     <div class="panel" id="st-invoice"><h3>${ic('print')} ${esc(t('set.inv_title'))}</h3><div class="pb">
-      <div class="field"><label class="f" for="st-due-days">${esc(t('set.due_days'))}</label><input class="input num" id="st-due-days" inputmode="numeric" value="${esc(String(st.invoice_due_days ?? 14))}" style="max-width:140px"></div>
+      <div class="field"><label class="f" for="st-due-days">${esc(t('set.due_days'))}</label><input class="input num" id="st-due-days" data-plain inputmode="numeric" value="${esc(String(st.invoice_due_days ?? 14))}" style="max-width:140px"></div>
       <label class="check"><input type="checkbox" id="st-ak-cost" ${st.akuntan_sees_cost === true ? 'checked' : ''}> ${esc(t('set.ak_cost'))}</label><div class="small muted">${esc(t('set.ak_cost_hint'))}</div>
       <div class="red" id="st-inv-err"></div><button class="btn primary" data-act="set-save-inv" id="st-save-inv">${esc(t('save'))}</button></div></div>`;
 }
@@ -10232,8 +10374,8 @@ function drawAttSettings() {
   const s = AT.boot.settings || {}, sea = (s.att_seasons || [])[0] || {};
   box.innerHTML = `<div class="grid2"><div class="field"><label class="f" for="att-s-start">${esc(t('att.start'))}</label><input class="input" type="time" id="att-s-start" value="${esc(s.att_work_start || '08:00')}"></div>
     <div class="field"><label class="f" for="att-s-end">${esc(t('att.end'))}</label><input class="input" type="time" id="att-s-end" value="${esc(s.att_work_end || '21:00')}"></div>
-    <div class="field"><label class="f" for="att-s-grace">${esc(t('att.grace'))}</label><input class="input num" id="att-s-grace" inputmode="numeric" value="${esc(String(s.att_grace_min ?? 10))}"></div>
-    <div class="field"><label class="f" for="att-s-radius">${esc(t('att.radius'))}</label><input class="input num" id="att-s-radius" inputmode="numeric" value="${esc(String(s.att_radius_m ?? 200))}"></div></div>
+    <div class="field"><label class="f" for="att-s-grace">${esc(t('att.grace'))}</label><input class="input num" id="att-s-grace" data-plain inputmode="numeric" value="${esc(String(s.att_grace_min ?? 10))}"></div>
+    <div class="field"><label class="f" for="att-s-radius">${esc(t('att.radius'))}</label><input class="input num" id="att-s-radius" data-plain inputmode="numeric" value="${esc(String(s.att_radius_m ?? 200))}"></div></div>
     ${attRamadanHTML(s)}
     <h4 style="margin:10px 0 4px">${esc(t('att.season'))}</h4><p class="small muted" style="margin:0 0 6px">${esc(t('att.season_hint'))}</p>
     <div class="grid2"><div class="field"><label class="f" for="att-se-name">${esc(t('att.season_name'))}</label><input class="input" id="att-se-name" maxlength="30" value="${esc(sea.name || '')}" placeholder="Menjelang Ramadan"></div>
@@ -10471,7 +10613,7 @@ function openNotOnShelf(items, retry) {
 }
 
 /* ---- Settings (owner): discount limit + members, sell from the shelf only, owner master code ---- */
-const tierRowHTML = (x, i) => `<div class="row st-tier" data-tier="${i}" style="margin-bottom:6px;gap:6px"><span class="small">${esc(t('mem.tier_from'))}</span><input class="input num" style="width:80px" data-tier-from inputmode="numeric" value="${esc(x.from)}" aria-label="${esc(t('mem.tier_from'))}">
+const tierRowHTML = (x, i) => `<div class="row st-tier" data-tier="${i}" style="margin-bottom:6px;gap:6px"><span class="small">${esc(t('mem.tier_from'))}</span><input class="input num" style="width:80px" data-tier-from data-plain inputmode="numeric" value="${esc(x.from)}" aria-label="${esc(t('mem.tier_from'))}">
   <span class="small">${esc(t('mem.tier_pct'))}</span><input class="input num" style="width:80px" data-tier-pct inputmode="decimal" value="${esc(x.pct)}" aria-label="${esc(t('mem.tier_pct'))}"><span>%</span>
   <button class="icon-btn ghost sm" data-act="st-tier-del" data-i="${i}" aria-label="${esc(t('delete'))}">${ic('trash')}</button></div>`;
 function settingsV16HTML() {
@@ -10696,9 +10838,25 @@ async function tamperTrip(where, kind, sample) {
   if (G) G.unveil();
   tamperLockUI(undefined, true);
 }
+/* v81 (staff 2026-12-08: «100000 should appear as 100.000»): a Rupiah box shows its thousands with dots while it is typed in — the
+   numeric boxes of class num (and the product form's prices); counts / days / metres / priorities carry data-plain and stay as typed.
+   Every reader uses moneyVal / parseNum ("100.000" = 100000). The cursor stays after the same digit. */
+const isMoneyBox = el => !!(el && el.tagName === 'INPUT' && el.getAttribute('inputmode') === 'numeric' && !el.hasAttribute('data-plain') && !el.readOnly
+  && (el.type === 'text' || el.type === '') && el.classList && (el.classList.contains('num') || /^pf-(cost_price|retail_price|wholesale_price)$/.test(el.id)));
+function liveMoney(el) {
+  const v = el.value; if (!v) return;
+  const digits = v.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+  const out = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  if (out === v) return;
+  let pos = null; try { pos = el.selectionStart; } catch (e) { pos = null; }
+  const before = pos == null ? digits.length : v.slice(0, pos).replace(/\D/g, '').replace(/^0+(?=\d)/, '').length;
+  el.value = out;
+  if (pos != null) { let n = 0, p = 0; while (p < out.length && n < before) { if (/\d/.test(out[p])) n++; p++; } try { el.setSelectionRange(p, p); } catch (e) { } }
+}
 document.addEventListener('input', e => {
   const el = e.target; if (!el || !el.dataset) return;
   if (el.dataset.rule) applyRule(el);
+  if (!e.isComposing && isMoneyBox(el)) liveMoney(el);
   if (window.KGuard) KGuard.track(e);
   if (S.inApp && !isOwner() && el.value) {
     const where = el.id || el.getAttribute('name') || el.dataset.rule || 'input';
@@ -11657,7 +11815,7 @@ function opnameDueHTML() {
   return `<div class="panel" id="gdo-due" data-status="${o.status}" style="margin-bottom:12px;${o.status === 'overdue' ? 'border-color:var(--red)' : o.status === 'due' ? 'border-color:var(--warn-b)' : ''}"><h3>${ic('clock')} ${esc(t('op.title'))}</h3><div class="pb">
     <div id="gdo-due-line" style="font-weight:700">${esc(t('op.last_next', { last: o.last ? fmtDate(o.last) + (o.lastBy ? ' (' + o.lastBy + ')' : '') : t('op.never'), next: fmtDate(o.next) }))} ${badge}</div>
     <div class="small muted" id="gdo-cycle" style="margin-top:4px">${esc(t('op.cycle', { n: o.counted, total: act, pct: 90 }))}</div>
-    ${isApprover() ? `<div class="row wrap" style="margin-top:10px;align-items:center;gap:8px"><label for="gdo-every">${esc(t('op.every'))}</label><input class="input num" id="gdo-every" inputmode="numeric" value="${o.every}" style="width:90px"><span>${esc(t('op.days'))}</span><button class="btn sm" data-act="op-every-save" id="gdo-every-save">${esc(t('save'))}</button><span class="red small" id="gdo-every-err" role="alert"></span></div>` : ''}
+    ${isApprover() ? `<div class="row wrap" style="margin-top:10px;align-items:center;gap:8px"><label for="gdo-every">${esc(t('op.every'))}</label><input class="input num" id="gdo-every" data-plain inputmode="numeric" value="${o.every}" style="width:90px"><span>${esc(t('op.days'))}</span><button class="btn sm" data-act="op-every-save" id="gdo-every-save">${esc(t('save'))}</button><span class="red small" id="gdo-every-err" role="alert"></span></div>` : ''}
   </div></div>`;
 }
 
@@ -12332,6 +12490,37 @@ Object.assign(I18N.ar, {
   'bt.filed': 'سُجّل في {acc}', 'bt.slip_acc': 'حساب المتجر المعروف من الإيصال',
   'set.bank_hint': 'حسابات المتجر البنكية، يُدخلها المدير (أو المالك). كل تحويل يُسجَّل في أحدها؛ أول حساب نشط هو الاختيار الافتراضي. الحساب المحذوف يبقى غير نشط حتى تبقى تحويلاته القديمة مسجلة.'
 });
+/* v81 (staff 2026-12-08): which products Khair Kasir shows; a special price per line; an extra cost (ongkir) on the bill. */
+Object.assign(I18N.id, {
+  'ks.col': 'Kasir', 'ks.col_hint': 'Tampil di menu Khair Kasir', 'ks.on': 'Tampil', 'ks.off': 'Sembunyi', 'ks.only_hidden': 'Hanya yang disembunyikan dari kasir',
+  'ks.auto': 'Menu kasir sesuai stok', 'ks.auto_hint': 'Yang ada stok tampil di Khair Kasir, yang habis disembunyikan (tidak dihapus)',
+  'ks.auto_confirm': 'Tampilkan {show} produk yang ada stoknya dan sembunyikan {hide} produk yang habis dari menu Khair Kasir? Produk tetap ada di daftar ini dan bisa dijual dengan scan barcode.',
+  'ks.auto_go': 'Ya, atur menu kasir', 'ks.auto_none': 'Menu kasir sudah sesuai stok.', 'ks.auto_done': 'Menu kasir diatur: {show} ditampilkan, {hide} disembunyikan.',
+  'ks.shown_one': '{name} tampil lagi di Khair Kasir', 'ks.hidden_one': '{name} disembunyikan dari menu Khair Kasir (tidak dihapus)',
+  'lp.title': 'Harga khusus', 'lp.system': 'Harga sistem', 'lp.price': 'Harga khusus per satuan', 'lp.line_total': 'Total baris', 'lp.reset': 'Pakai harga sistem',
+  'lp.below': '{n} di bawah harga sistem (dihitung sebagai diskon).', 'lp.above': 'Di atas harga sistem.',
+  'fee.add': 'Biaya tambahan (ongkir)', 'fee.title': 'Biaya tambahan', 'fee.remove': 'Hapus biaya tambahan', 'fee.k_ongkir': 'Ongkir', 'fee.k_bongkar': 'Bongkar muat',
+  'fee.k_lainnya': 'Biaya lain', 'fee.note': 'Keterangan', 'fee.note_ph': 'mis. ke Condet, 2 dus',
+  'hm.btn': 'Daftar harga modal', 'hm.title': 'Daftar harga modal', 'hm.cost': 'Harga modal', 'hm.last': 'Barang masuk terakhir', 'hm.margin': 'Margin',
+  'hm.no_cost': 'belum ada', 'hm.no_in': 'tidak ada barang masuk 1 tahun', 'hm.only_zero': 'Hanya yang belum ada harga modal',
+  'hm.sum': '{n} produk · {z} belum ada harga modal',
+  'hm.hint': 'Harga modal = rata-rata harga beli dari barang masuk (berubah sendiri setiap barang masuk dengan harga di nota). Barang masuk tanpa harga tidak mengubahnya.'
+});
+Object.assign(I18N.ar, {
+  'ks.col': 'الكاشير', 'ks.col_hint': 'يظهر في قائمة Khair Kasir', 'ks.on': 'ظاهر', 'ks.off': 'مخفي', 'ks.only_hidden': 'المخفية من الكاشير فقط',
+  'ks.auto': 'قائمة الكاشير حسب المخزون', 'ks.auto_hint': 'ما له مخزون يظهر في Khair Kasir، والنافد يُخفى (لا يُحذف)',
+  'ks.auto_confirm': 'إظهار {show} منتجًا له مخزون وإخفاء {hide} منتجًا نافدًا من قائمة Khair Kasir؟ تبقى المنتجات في هذه القائمة ويمكن بيعها بمسح الباركود.',
+  'ks.auto_go': 'نعم، رتّب قائمة الكاشير', 'ks.auto_none': 'قائمة الكاشير مطابقة للمخزون.', 'ks.auto_done': 'تم ترتيب قائمة الكاشير: {show} ظاهر، {hide} مخفي.',
+  'ks.shown_one': 'عاد {name} للظهور في Khair Kasir', 'ks.hidden_one': 'أُخفي {name} من قائمة Khair Kasir (لم يُحذف)',
+  'lp.title': 'سعر خاص', 'lp.system': 'سعر النظام', 'lp.price': 'السعر الخاص للوحدة', 'lp.line_total': 'إجمالي السطر', 'lp.reset': 'استخدم سعر النظام',
+  'lp.below': 'أقل من سعر النظام بـ {n} (يُحسب خصمًا).', 'lp.above': 'أعلى من سعر النظام.',
+  'fee.add': 'تكلفة إضافية (توصيل)', 'fee.title': 'تكلفة إضافية', 'fee.remove': 'حذف التكلفة الإضافية', 'fee.k_ongkir': 'توصيل', 'fee.k_bongkar': 'تحميل وتنزيل',
+  'fee.k_lainnya': 'تكلفة أخرى', 'fee.note': 'ملاحظة', 'fee.note_ph': 'مثل: إلى حي كذا، كرتونان',
+  'hm.btn': 'قائمة سعر التكلفة', 'hm.title': 'قائمة سعر التكلفة', 'hm.cost': 'سعر التكلفة', 'hm.last': 'آخر بضاعة واردة', 'hm.margin': 'الهامش',
+  'hm.no_cost': 'غير موجود', 'hm.no_in': 'لا بضاعة واردة خلال سنة', 'hm.only_zero': 'فقط ما ليس له سعر تكلفة',
+  'hm.sum': '{n} منتج · {z} بلا سعر تكلفة',
+  'hm.hint': 'سعر التكلفة = متوسط سعر الشراء من البضاعة الواردة (يتغير تلقائيًا مع كل بضاعة واردة بسعر الفاتورة). البضاعة الواردة بلا سعر لا تغيّره.'
+});
 
 /* ========== Boot ========== */
 function applyTheme() {
@@ -12366,6 +12555,7 @@ function showDemoClosed() {
     + '<p dir="rtl" style="margin:0;color:#55607a">انتهت فترة التجربة وتم إغلاق هذا الرابط. شكرًا لكم.</p></div></div>';
 }
 async function init() {
+  try { if (window.KErr) KErr.init({ app: 'owner', version: APP_VERSION, view: () => S.view, send: d => S.pin_hash ? api('report_error', d) : null }); } catch (e) { } // v81: a sudden fault is shown calmly and reported to the owner
   applyTheme();
   applyLangAttrs();
   if (MOCK && !(await demoStillOpen())) { showDemoClosed(); return; }

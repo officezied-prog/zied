@@ -27,6 +27,7 @@ test('speaks name + qty on add and on qty change; never prices, totals or custom
   await expect.poll(async () => (await spoken(page)).slice(-1)[0], { timeout: 3000 }).toBe('jumlah 3');
   // customer + payment: nothing about money or the customer is spoken
   await page.click('#btn-pay');
+  await page.click('#pm-tunai');
   await page.click('#pay-cust');
   await page.locator('#cp-list [data-pick]').filter({ hasText: 'Ibu Fatimah' }).click();
   await page.fill('#pay-cash', '1000000');
@@ -75,6 +76,7 @@ test('customer asks for silence: "Senyap" on the sell screen or in payment mutes
   await page.click('#pay-mute');
   await expect(page.locator('#pay-mute')).toContainText('Suara');
   await page.click('#pay-mute');
+  await page.click('#pm-tunai');
   await page.fill('#pay-cash', '1000000');
   await page.click('#pay-ok');
   await expect(page.locator('#rc-modal #receipt')).toBeVisible();

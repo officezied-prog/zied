@@ -17,8 +17,8 @@ for (const [label, vp] of [['phone', H.PHONE], ['tablet', H.TABLET]]) {
       await H.tab(page, 'sell');
       await H.addItem(page, 'ajwa');
       await H.addItem(page, 'sukkari');
-      if (label === 'phone') await expect(page.locator('#paybar-pay')).toHaveText('ادفع');
-      else await expect(page.locator('#btn-pay')).toHaveText('ادفع');
+      if (label === 'phone') await expect(page.locator('#paybar-pay')).toHaveText('التالي ›');
+      else await expect(page.locator('#btn-pay')).toHaveText('التالي ›');
       // the search box sits on the right edge in RTL
       const box = await page.locator('#q').boundingBox();
       const icon = await page.locator('.search svg').boundingBox();

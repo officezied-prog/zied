@@ -110,6 +110,7 @@
     var t = [['Subtotal', rp(rc.subtotal)]];
     if (int(rc.discount)) t.push(['Diskon', '-' + rp(rc.discount)]);
     if (int(rc.send_fee)) t.push(['Biaya kirim struk', rp(rc.send_fee)]);
+    if (int(rc.extra_fee)) t.push([String(rc.extra_fee_note || 'Biaya tambahan'), rp(rc.extra_fee)]); // v81
     h += '<table class="tot">' + t.map(function (r) { return '<tr><td>' + esc(r[0]) + '</td><td class="n">' + esc(r[1]) + '</td></tr>'; }).join('') +
       '<tr class="b"><td>TOTAL</td><td class="n">' + esc(rp(rc.total)) + '</td></tr>' +
       '<tr><td>Dibayar (' + esc(METHOD[rc.method] || rc.method || '-') + ')</td><td class="n">' + esc(rp(int(rc.total) - int(rc.debt))) + '</td></tr>' +

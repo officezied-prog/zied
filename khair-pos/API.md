@@ -841,3 +841,24 @@ Worker (activity line by "Sistem", kind `kas`).
   a refusal). It shares the monthly WhatsApp cap `brad_wa_cap` and counter with Khair Order Brad. Without `WA_TOKEN` + `WA_PHONE_ID`
   nothing is read or sent.
 - Settings key `wa_akuntan_number` (owner's Pengaturan → Laporan harian).
+
+## The staff's cashier list (v81, 2026-12-08)
+- `save_sale` takes `extra_fee` (Rp, ≥ 0, ≤ 1 000 000 000) + `extra_fee_note` (≤ 120 characters, required when there is a fee:
+  `INVALID` "Tulis keterangan biaya tambahan"): an extra cost on the bill (ongkir, bongkar muat …), added to the total, never part of the
+  discount (`total = subtotal − discount + send_fee + extra_fee`); stored on `pos_sales.extra_fee` / `extra_fee_note`, returned by
+  `get_sales` / `get_sale`, printed on the receipt and the A4 invoice.
+- A special price per line: an item's `unit_price` other than the system price (retail / wholesale by quantity) is the price of that
+  invoice only; below the system price it counts as a discount (the cashier's limit and approval apply as before; owner / manager
+  freely). The apps send it as `items[].unit_price` (Khair Kasir and the owner POS: tap the line's price).
+- `save_expense`, `receive_payment`, `cash_move` keep the form's `client_id` (`pos_expenses.client_id`, `pos_payments.client_id`, the move's
+  `cid` in the drawer's `moves`): the same form sent again (its answer was lost, the outbox sent it) answers `{ ok: true, duplicate: true,
+  … }` and records nothing. `save_expense` also returns `shift` (the drawer with the expense in it).
+- `set_kasir_show` (owner, manager) `{ items: [{ id, show }] }` (≤ 500 a request; the app sends longer lists in parts) → sets
+  `pos_products.kasir_hide` (true = not in Khair Kasir's grid / name search; a scanned barcode still sells it; the product stays in the
+  product list, never deleted) → `{ ok, shown, hidden, products }`; activity kind `produk_kasir`. Others: `FORBIDDEN`.
+- `report_error` (any staff account) `{ app, view, version, message }` → one activity line (kind `app_error`, `warn`); the apps
+  (`shared/err-guard.js`) send at most 5 a day per device, plain words only.
+- `repack_setup_ask` (kasir, manager, owner) `{ bulk_id, pack, size?, materials?, note? }` → the manager and the owner are told (notice
+  `warn` + activity kind `atur_kemas`) that a pack must be set up; nothing else changes. `NOT_FOUND` (no such bulk), `INVALID` (no pack name).
+- `save_purchase`: a line without a price (`cost_price` 0) keeps the product's cost price (it used to average it towards 0); a priced line
+  still gives the weighted average with the stock on hand.

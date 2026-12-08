@@ -98,6 +98,7 @@ test('hold with a label → next customer pays → resume the held cart (same it
 
   await page.click('#btn-pay');
   await expect(page.locator('#pay-total')).toHaveText(H.rp(total));
+  await page.click('#pm-tunai');
   await page.click('#pay-ok');
   await expect(page.locator('#rc-modal #receipt')).toBeVisible();
   const db = await H.getDb(page);
@@ -216,6 +217,7 @@ test('resume prices the cart with current product data; gone/inactive products a
   await expect(page.locator(`.cl[data-pid="${ajwa.id}"] [data-ref="up"]`)).toHaveText('× ' + H.rp(180000));
   await expect(page.locator('#cart-total')).toHaveText(H.rp(360000));
   await page.click('#btn-pay');
+  await page.click('#pm-tunai');
   await page.click('#pay-ok');
   await expect(page.locator('#rc-modal #receipt')).toBeVisible();
   const db = await H.getDb(page);

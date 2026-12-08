@@ -5,7 +5,7 @@
    Faces are read on this device (shared/face.js); the server gets the 128 numbers and decides. Records cannot be edited later. */
 (function (root) {
   var L = {
-    id: { title: 'Absensi pekerja', pick: 'Ketuk nama Anda', look: 'Lihat ke kamera…', reading: 'Membaca wajah…', no_face: 'Wajah belum terlihat jelas. Dekatkan wajah, cahaya cukup.',
+    id: { title: 'Absensi pekerja', pick: 'Ketuk nama Anda', look: 'Lihat ke kamera…', hold: 'Tahan sebentar…', locating: 'Mencari lokasi toko…', reading: 'Membaca wajah…', no_face: 'Wajah belum terlihat jelas. Dekatkan wajah, cahaya cukup.',
       many: 'Hanya satu orang di depan kamera', small: 'Dekatkan wajah ke kamera', loading: 'Menyiapkan kamera (pertama kali agak lama)…', in: 'MASUK', out: 'PULANG', late: 'Terlambat {n} menit',
       not_yet: 'Belum absen', in_at: 'Masuk {t}', out_at: 'Pulang {t}', not_enrolled: 'Wajah belum didaftarkan', close: 'Tutup', back: 'Kembali', again: 'Coba lagi',
       cam_err: 'Kamera tidak bisa dibuka. Izinkan kamera untuk halaman ini.',
@@ -19,7 +19,7 @@
       offline: 'Tidak ada internet. Absen perlu internet.', none: 'Belum ada pekerja. Pemilik / manajer menambahkannya di menu Absensi.', note: 'Catatan absen tidak bisa diubah atau dihapus.',
       enroll_title: 'Daftarkan wajah: {name}', consent: 'Saya, {name}, setuju wajah saya dipakai hanya untuk absensi di Khair Mart. Data wajah disimpan sebagai angka, bukan foto, dan bisa dihapus jika saya berhenti bekerja (permintaan ke pemilik).',
       consent_need: 'Centang persetujuan pekerja dulu', start: 'Mulai', enroll_step: 'Foto {i} dari {n}…', enroll_ok: 'Wajah {name} terdaftar', save_err: 'Gagal menyimpan' },
-    ar: { title: 'حضور العمال', pick: 'اضغط على اسمك', look: 'انظر إلى الكاميرا…', reading: 'جارٍ قراءة الوجه…', no_face: 'الوجه غير واضح بعد. قرّب وجهك مع إضاءة كافية.',
+    ar: { title: 'حضور العمال', pick: 'اضغط على اسمك', look: 'انظر إلى الكاميرا…', hold: 'اثبت لحظة…', locating: 'جارٍ تحديد موقع المتجر…', reading: 'جارٍ قراءة الوجه…', no_face: 'الوجه غير واضح بعد. قرّب وجهك مع إضاءة كافية.',
       many: 'شخص واحد فقط أمام الكاميرا', small: 'قرّب وجهك من الكاميرا', loading: 'تجهيز الكاميرا (أول مرة يأخذ وقتًا)…', in: 'دخول', out: 'خروج', late: 'تأخر {n} دقيقة',
       not_yet: 'لم يسجّل بعد', in_at: 'دخل {t}', out_at: 'خرج {t}', not_enrolled: 'الوجه غير مسجّل', close: 'إغلاق', back: 'رجوع', again: 'حاول مجددًا',
       cam_err: 'تعذّر فتح الكاميرا. اسمح باستخدام الكاميرا لهذه الصفحة.',
@@ -60,16 +60,31 @@
     clock(); el._clock = setInterval(clock, 15000);
     return el;
   }
+  /** v81 (staff 2026-12-08: the check-in «takes too long»): the location is asked for when the screen opens (while the worker finds his
+   *  name), not after the face is read; a fix the server accepted serves the next 10 minutes (the shop device does not move), any other
+   *  only the next minute; a refusal (outside the shop / no location) forgets it and the next check-in asks the phone afresh. */
+  var LOC = { fix: null, at: 0, pending: null, good: false, bad: false };
   function getLoc() {
-    return new Promise(function (ok) {
+    if (LOC.fix && Date.now() - LOC.at < (LOC.good ? 600000 : 60000)) return Promise.resolve(LOC.fix);
+    if (LOC.pending) return LOC.pending;
+    LOC.pending = new Promise(function (ok) {
       if (!navigator.geolocation) return ok(null);
       var done = false; setTimeout(function () { if (!done) { done = true; ok(null); } }, 9000);
       navigator.geolocation.getCurrentPosition(function (p) { if (!done) { done = true; ok({ lat: p.coords.latitude, lng: p.coords.longitude, acc: Math.round(p.coords.accuracy) }); } },
-        function () { if (!done) { done = true; ok(null); } }, { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 });
-    });
+        function () { if (!done) { done = true; ok(null); } }, { enableHighAccuracy: true, timeout: 8000, maximumAge: LOC.bad ? 0 : 60000 });
+    }).then(function (fix) { LOC.pending = null; if (fix) { LOC.fix = fix; LOC.at = Date.now(); LOC.good = false; LOC.bad = false; } return fix; });
+    return LOC.pending;
   }
-  /** Camera loop: reads until one clear face (or gives up after ~20 s). */
-  function capture(el, lang, onRead) {
+  /** Gets the camera reader and the location ready in the background (both never fail here). */
+  function prime() {
+    try { getLoc(); } catch (e) { }
+    try { var w = root.KFace && root.KFace.warm; if (w && !root.KFACE_STUB) w().catch(function () { }); } catch (e) { }
+  }
+  /** Camera loop: reads until one clear face (or gives up after ~20 s).
+   *  v81: a check-in (need = 2) keeps the two first clear readings and sends their average — steadier than one frame, so the server
+   *  matches it the first time instead of the worker trying again and again (the enrolled face is an average of 5 too); a reading
+   *  follows the last one after 120 ms instead of 450. */
+  function capture(el, lang, onRead, need) {
     var body = el.querySelector('#kak-body');
     body.innerHTML = '<div class="kak-cam"><video id="kak-video" autoplay muted playsinline></video><div class="kak-msg" id="kak-msg">' + esc(tt(lang, 'loading')) + '</div><button class="kak-btn" id="kak-back">' + esc(tt(lang, 'back')) + '</button></div>';
     var video = body.querySelector('#kak-video'), msg = body.querySelector('#kak-msg'), stream = null, stopped = false;
@@ -83,15 +98,28 @@
       }).then(function (st) {
         stream = st; if (stopped) { stop(); return; }
         msg.textContent = tt(lang, 'look');
-        var tries = 0;
+        var tries = 0, t0 = Date.now(), got = [], best = null, n = need > 1 ? need : 1;
         (function loop() {
           if (stopped) return;
           onRead(video).then(function (r) {
             if (stopped) return;
-            if (r && r.descriptor) { stop(); resolve(r); return; }
-            msg.textContent = tt(lang, r && r.many ? 'many' : r && r.small ? 'small' : 'no_face');
-            if (++tries > 40) { stop(); resolve({ error: 'NO_FACE' }); return; }
-            setTimeout(loop, root.KFACE_STUB ? 0 : 450);
+            if (r && r.descriptor) {
+              got.push(r.descriptor); if (!best || (r.score || 0) > (best.score || 0)) best = r;
+              if (got.length >= n) {
+                stop();
+                if (got.length === 1) { resolve(r); return; }
+                var avg = new Array(got[0].length).fill(0);
+                got.forEach(function (d) { for (var i = 0; i < avg.length; i++) avg[i] += d[i] / got.length; });
+                resolve({ descriptor: avg, thumb: best.thumb, score: best.score }); return;
+              }
+              msg.textContent = tt(lang, 'hold');
+            } else msg.textContent = tt(lang, r && r.many ? 'many' : r && r.small ? 'small' : 'no_face');
+            if (++tries > (root.KFACE_STUB ? 40 : 400) || Date.now() - t0 > 20000) {
+              stop();
+              if (got.length) { resolve(best); return; } // one clear reading is still better than starting again
+              resolve({ error: 'NO_FACE' }); return;
+            }
+            setTimeout(loop, root.KFACE_STUB ? 0 : 120);
           }, function () { stop(); resolve({ error: 'MODEL' }); });
         })();
       }).catch(function (e) { stop(); resolve(e && e.message === 'CAMERA' ? { error: 'CAMERA', reason: e.reason || 'other' } : { error: 'MODEL' }); });
@@ -122,6 +150,7 @@
     var lang = opts.lang === 'ar' ? 'ar' : 'id', el = shell(lang, tt(lang, 'title')), body = el.querySelector('#kak-body'), data = null, timer = null, closed = false;
     function close() { closed = true; clearInterval(el._clock); clearTimeout(timer); if (el._stop) el._stop(); el.remove(); if (opts.onClose) opts.onClose(); }
     el.querySelector('#kak-close').onclick = close;
+    prime();
     function grid() {
       if (closed) return;
       body.innerHTML = '<div class="kak-msg" style="margin-bottom:12px">' + esc(tt(lang, 'pick')) + '</div><div class="kak-grid" id="kak-grid"></div>';
@@ -149,19 +178,26 @@
     }
     function mark(w) {
       if (!w) return;
-      var locP = getLoc();
-      capture(el, lang, root.KFace.read).then(function (r) {
+      var locP = getLoc(), locDone = false;
+      locP.then(function () { locDone = true; });
+      capture(el, lang, root.KFace.read, 2).then(function (r) {
         if (closed) return;
         if (!r) { grid(); return; }
         if (r.error === 'CAMERA') { camFail(w, r.reason); return; }
         if (r.error) { result(false, '✗', w.name, tt(lang, r.error === 'MODEL' ? 'model_err' : 'no_face')); return; }
-        body.innerHTML = '<div class="kak-res"><div class="kak-msg">' + esc(tt(lang, 'reading')) + '</div></div>';
+        // still waiting for the location? say so (it is not the face that is slow)
+        body.innerHTML = '<div class="kak-res"><div class="kak-msg" id="kak-wait">' + esc(tt(lang, locDone ? 'reading' : 'locating')) + '</div></div>';
         return locP.then(function (loc) {
+          var m = body.querySelector('#kak-wait'); if (m) m.textContent = tt(lang, 'reading');
           return opts.api('att_mark', { worker_id: w.worker_id, descriptor: r.descriptor, loc: loc, device: { id: opts.deviceId || '' }, client_id: uid() });
         }).then(function (res) {
+          LOC.good = !!LOC.fix; // the server took this fix: it serves the next check-ins
           var rec = res.record || {};
           result(true, (rec.kind === 'out' ? tt(lang, 'out') : tt(lang, 'in')) + ' ' + hhmm(rec.at), rec.worker_name || w.name, rec.late_min ? tt(lang, 'late', { n: rec.late_min }) : (res.message || ''));
-        }, function (e) { result(false, '✗', w.name, errText(lang, e)); });
+        }, function (e) {
+          if (e && (e.code === 'OUTSIDE' || e.code === 'LOCATION_REQUIRED')) { LOC.fix = null; LOC.good = false; LOC.bad = true; } // ask afresh next time
+          result(false, '✗', w.name, errText(lang, e));
+        });
       });
     }
     function load() {
@@ -178,6 +214,7 @@
     function close(done) { closed = true; clearInterval(el._clock); if (el._stop) el._stop(); el.remove(); if (opts.onClose) opts.onClose(done === true); }
     el.querySelector('#kak-close').onclick = close;
     function consent() {
+      try { if (root.KFace && root.KFace.warm && !root.KFACE_STUB) root.KFace.warm().catch(function () { }); } catch (e) { } // v81: ready while the consent is read
       body.innerHTML = '<div class="kak-cam"><div class="kak-consent"><label><input type="checkbox" id="kak-consent"> <span>' + esc(tt(lang, 'consent', { name: w.name })) + '</span></label></div>' +
         '<div class="kak-msg" id="kak-msg"></div><button class="kak-btn p" id="kak-start">' + esc(tt(lang, 'start')) + '</button></div>';
       body.querySelector('#kak-start').onclick = function () {

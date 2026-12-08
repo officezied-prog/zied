@@ -99,6 +99,15 @@ export const POS_MIGRATIONS = [
   'ALTER TABLE pos_sales ADD COLUMN drawer_undone INTEGER',
   'CREATE INDEX IF NOT EXISTS idx_pos_sales_status ON pos_sales (status)',
   'CREATE INDEX IF NOT EXISTS idx_pos_shifts_shift_id ON pos_shifts (shift_id)',
+  // v81 (staff 2026-12-08): an expense / payment sent twice (its first answer lost, then the outbox sent it again) is recorded once —
+  // found by the form's client id; a product hidden from the cashier's grid; an extra cost (ongkir …) on a sale
+  'ALTER TABLE pos_expenses ADD COLUMN client_id TEXT',
+  'CREATE INDEX IF NOT EXISTS idx_pos_expenses_client_id ON pos_expenses (client_id)',
+  'ALTER TABLE pos_payments ADD COLUMN client_id TEXT',
+  'CREATE INDEX IF NOT EXISTS idx_pos_payments_client_id ON pos_payments (client_id)',
+  'ALTER TABLE pos_products ADD COLUMN kasir_hide INTEGER',
+  'ALTER TABLE pos_sales ADD COLUMN extra_fee REAL',
+  'ALTER TABLE pos_sales ADD COLUMN extra_fee_note TEXT',
 ];
 export async function ensurePosSchema(adapter) {
   let known = false;

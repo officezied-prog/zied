@@ -89,6 +89,7 @@
   <symbol id="i-repack" viewBox="0 0 24 24"><path d="M3 7l5-3 5 3v6l-5 3-5-3z"/><path d="M14 13l3.5-2L21 13v4l-3.5 2-3.5-2z"/><path d="M11 15.5l2 1"/></symbol>
 </svg>
 
+<script src="../shared/err-guard.js"></script>
 <script src="../shared/docs.js"></script>
 <script src="../shared/face.js"></script>
 <script src="../shared/att-kiosk.js"></script>
@@ -117,7 +118,7 @@ CONFIG.ATT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
 // Field-sales backend (separate n8n workflow): the cashier reads field reps' orders read-only (cashier_orders).
 CONFIG.FIELD_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field';
-const APP_VERSION = 'kasir-1.11.0';
+const APP_VERSION = 'kasir-1.13.0';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -669,8 +670,22 @@ async function tamperTrip(where, kind, sample) {
   if (G) G.unveil();
   tamperLockUI(undefined, true);
 }
+/* v81 (staff 2026-12-08: «100000 should appear as 100.000»): a money box shows its thousands with dots while it is typed in. Only the
+   Rupiah boxes (data-rule num + inputmode numeric + class money / num); quantities, grams and bill counts stay as typed. Every reader
+   uses moneyVal / parseNum, which read "100.000" as 100000. The cursor stays after the same digit. */
+const isMoneyBox = el => !!(el && el.tagName === 'INPUT' && el.dataset && el.dataset.rule === 'num' && el.getAttribute('inputmode') === 'numeric' && !el.readOnly && el.classList && (el.classList.contains('money') || el.classList.contains('num')));
+function liveMoney(el) {
+  const v = el.value; if (!v) return;
+  const digits = v.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+  const out = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  if (out === v) return;
+  let pos = null; try { pos = el.selectionStart; } catch (e) { pos = null; }
+  const before = pos == null ? digits.length : v.slice(0, pos).replace(/\D/g, '').replace(/^0+(?=\d)/, '').length;
+  el.value = out;
+  if (pos != null) { let n = 0, p = 0; while (p < out.length && n < before) { if (/\d/.test(out[p])) n++; p++; } try { el.setSelectionRange(p, p); } catch (e) { } }
+}
 function onInputAll(e) {
-  if (!e.isComposing) enforceRule(e.target);
+  if (!e.isComposing) { enforceRule(e.target); if (isMoneyBox(e.target)) liveMoney(e.target); }
   const el = e.target;
   if (window.KGuard) KGuard.track(e);
   if (el && S.inApp && !isOwner() && el.value) {
@@ -1218,7 +1233,7 @@ async function devRetry() {
 }
 
 /* ========== Sell: cart model ========== */
-function newCart() { return { client_id: uuid(), lines: [], customer_id: null, grosir: false, method: 'tunai', paid: '', survey: null, voice: null, channel: 'toko', promo: '', muted: false, remote: null, discount: '', discReq: null }; }
+function newCart() { return { client_id: uuid(), lines: [], customer_id: null, grosir: false, method: '', paid: '', survey: null, voice: null, channel: 'toko', promo: '', muted: false, remote: null, discount: '', discReq: null }; }
 /* v16 discount limit + members (the server's rules): list price = retail, or wholesale for a grosir customer / from wholesale_min_qty;
    discount % = (list total − total) / list total. A kasir may give max_discount_pct (default 3) + the member's tier %. */
 const maxDiscPct = () => { const v = num(settings().max_discount_pct); return v > 0 ? v : 3; };
@@ -1244,10 +1259,13 @@ function lineCalc(line, cust, cart = S.cart) {
   const wmin = num(p.wholesale_min_qty), hasW = int(p.wholesale_price) > 0;
   const want = !!(cart && cart.grosir) || (cust && cust.type === 'grosir') || (wmin > 0 && line.qty >= wmin);
   const type = want && hasW ? 'grosir' : 'eceran';
-  const unit_price = type === 'grosir' ? int(p.wholesale_price) : int(p.retail_price);
+  const sys_price = type === 'grosir' ? int(p.wholesale_price) : int(p.retail_price);
+  // v81 (staff 2026-12-08: «Medjool 500 box Rp355.000, harga sistem 450.000»): a price typed for this line on this invoice only
+  const special = line.price !== undefined && line.price !== null && line.price !== '' && int(line.price) > 0;
+  const unit_price = special ? int(line.price) : sys_price;
   const listOk = hasW && ((cust && cust.type === 'grosir') || (wmin > 0 && line.qty >= wmin));
   const list = Math.round(line.qty * (listOk ? Math.min(int(p.wholesale_price), int(p.retail_price) || int(p.wholesale_price)) : int(p.retail_price)));
-  return { p, type, unit_price, total: Math.round(line.qty * unit_price), list };
+  return { p, type, unit_price, sys_price, special, total: Math.round(line.qty * unit_price), list };
 }
 function cartView(c = S.cart) {
   const cust = custById(c.customer_id);
@@ -1258,11 +1276,17 @@ function cartView(c = S.cart) {
   const manual = Math.max(0, Math.min(moneyVal(c.discount || 0), subtotal - memberDisc));
   const discount = memberDisc + manual;
   // (07 Oct) receipt sent by WhatsApp / e-mail: free the first time for this customer, then receipt_send_fee (not part of the discount)
-  const send = !!(c.sendReceipt && cust), sendFee = send ? receiptFeeFor(cust) : 0, total = subtotal - discount + sendFee;
-  const discAmt = Math.max(0, listTotal - (total - sendFee)), discPct = listTotal > 0 ? Math.round(discAmt / listTotal * 1000) / 10 : 0;
+  const send = !!(c.sendReceipt && cust), sendFee = send ? receiptFeeFor(cust) : 0;
+  // v81 (staff: «notes for additional costs (ongkir)»): an extra cost on the bill with its note — not goods, never a discount
+  const extraFee = Math.max(0, moneyVal(c.fee || 0)), extraNote = extraFee > 0 ? feeNoteOf(c) : '';
+  const total = subtotal - discount + sendFee + extraFee;
+  const discAmt = Math.max(0, listTotal - (total - sendFee - extraFee)), discPct = listTotal > 0 ? Math.round(discAmt / listTotal * 1000) / 10 : 0;
   const discLimit = maxDiscPct() + (mem ? mem.pct : 0);
-  return { cust, lines, subtotal, discount, memberDisc, manual, mem, total, send, sendFee, listTotal, discAmt, discPct, discLimit, discOver: discPct > discLimit + 1e-9, items: sum(c.lines, l => l.qty) };
+  return { cust, lines, subtotal, discount, memberDisc, manual, mem, total, send, sendFee, extraFee, extraNote, listTotal, discAmt, discPct, discLimit, discOver: discPct > discLimit + 1e-9, items: sum(c.lines, l => l.qty) };
 }
+const FEE_KINDS = ['ongkir', 'bongkar', 'lainnya'];
+/** The note stored with the extra cost: its kind (always in Indonesian, as the records are) + what the cashier typed. */
+const feeNoteOf = c => [tid('fee.k_' + (FEE_KINDS.includes(c.feeKind) ? c.feeKind : 'ongkir')), String(c.feeNote || '').replace(/\s+/g, ' ').trim()].filter(Boolean).join(' — ').slice(0, 120);
 const receiptFeeSetting = () => { const v = settings().receipt_send_fee; return v === undefined || v === null || v === '' ? 500 : Math.max(0, int(v)); };
 const receiptFeeFor = cust => cust && num(cust.receipts_sent) >= 1 ? receiptFeeSetting() : 0;
 /** A kasir above the limit needs an approved request (manager / owner give any discount). */
@@ -1330,6 +1354,10 @@ function filterProducts(q) {
   return list;
 }
 const isLow = p => num(p.stock) <= num(p.min_stock);
+/* v81 (staff 2026-12-08: «choose which products appear in the cashier menu»): the owner / manager untick a product in the owner app
+   (kasir_hide) — it leaves this app's product grid and name search, nothing else: a scanned barcode still sells it, goods-in, stock moves,
+   prices and the count still find it, and it is never deleted. */
+const onGrid = p => p.kasir_hide !== true;
 
 /* ========== Voice: speak name + quantity so the customer hears the count ==========
    Only product names and quantities are ever spoken — never prices, totals, discounts,
@@ -1558,7 +1586,7 @@ function onSearchEnter(raw, fast) {
   const p = findBySku(v);
   if (p) { clear(); if (isLoose(p)) openWeightSheet(p); else addToCart(p); return; }
   if (fast) { beep(); toast(t('sell.barcode_nf', { code: v }), 'err'); clear(); return; }
-  const list = filterProducts(v).filter(p => !isMat(p));
+  const list = filterProducts(v).filter(p => !isMat(p) && onGrid(p));
   if (list.length === 1) { clear(); pickProduct(list[0]); }
 }
 function beep() { try { const a = new (window.AudioContext || window.webkitAudioContext)(); const o = a.createOscillator(); o.frequency.value = 330; o.connect(a.destination); o.start(); setTimeout(() => { o.stop(); a.close(); }, 160); } catch (e) { } }
@@ -1574,7 +1602,7 @@ function syncLooseChip() {
 function renderGrid() {
   const g = $('#grid'); if (!g) return;
   syncLooseChip();
-  const list = filterProducts(SELL.q).filter(p => !isMat(p) && (!SELL.loose || isLoose(p))), shown = list.slice(0, SELL.limit);
+  const all = filterProducts(SELL.q).filter(p => !isMat(p) && (!SELL.loose || isLoose(p))), list = all.filter(onGrid), shown = list.slice(0, SELL.limit), hid = all.length - list.length;
   const inCart = new Map(S.cart.lines.map(l => [String(l.product_id), l.qty]));
   g.innerHTML = shown.length ? shown.map(p => {
     const low = isLow(p), q = inCart.get(String(p.id));
@@ -1584,7 +1612,7 @@ function renderGrid() {
       <div class="st ${low ? 'low' : ''}" data-shelf="${esc(shelfOf(p))}">${esc(t('shelf.rak'))} <bdi class="num">${esc(stockText(p, shelfOf(p)))}</bdi> · <span data-gudang="${esc(gudangOf(p))}">${esc(t('shelf.gudang'))} <bdi class="num">${esc(stockText(p, gudangOf(p)))}</bdi></span></div>
       <div class="pr num"><bdi>${fmtRp(p.retail_price)}</bdi><span class="muted small" style="font-weight:700">/${esc(p.unit || 'pcs')}</span></div>${gr}</button>`;
   }).join('') + (list.length > shown.length ? `<button class="btn block" style="grid-column:1/-1" data-act="sell-more">${esc(t('show_more', { n: list.length - shown.length }))}</button>` : '')
-    : `<div class="empty" style="grid-column:1/-1">${esc(S.products.length ? t('sell.no_match') : t('sell.no_products'))}</div>`;
+    : `<div class="empty" style="grid-column:1/-1">${esc(S.products.length ? t('sell.no_match') : t('sell.no_products'))}${hid && SELL.q ? `<div class="small muted" id="grid-hidden">${esc(t('sell.hidden_n', { n: hid }))}</div>` : ''}</div>`;
 }
 function renderCart(flashId) {
   const el = $('#cart'); if (!el || !S.cart) return;
@@ -1602,8 +1630,8 @@ function renderCart(flashId) {
         <div class="b">
           ${isWeighed(l.p, l.line.qty) ? `<button class="btn sm ws-edit" data-act="ws-edit" data-pid="${esc(l.p.id)}" data-i="${i}" aria-label="${esc(t('ws.label'))} ${esc(l.p.name)}">⚖ <b class="num">${esc(fmtGrams(toGrams(l.p, l.line.qty)))}</b></button>`
             : `<div class="qty"><button data-act="qty-dec" data-i="${i}" aria-label="−">−</button><input type="text" inputmode="decimal" data-rule="num" data-qty="${i}" value="${esc(fmtQtyInput(l.line.qty))}" aria-label="${esc(t('qty'))} ${esc(l.p.name)}"><button data-act="qty-inc" data-i="${i}" aria-label="+">+</button></div>`}
-          <span class="muted small num" data-ref="up">× ${fmtRp(l.unit_price)}</span>
-          <span class="pt ${l.type}" data-ref="pt">${esc(t(l.type))}</span>
+          <button type="button" class="up-btn num ${l.special ? 'special' : ''}" data-act="line-price" data-i="${i}" data-ref="up" title="${esc(t('lp.title'))}" aria-label="${esc(t('lp.title'))} ${esc(l.p.name)}">× ${fmtRp(l.unit_price)}</button>
+          <span class="pt ${l.special ? 'khusus' : l.type}" data-ref="pt">${esc(t(l.special ? 'lp.badge' : l.type))}</span>
         </div></div>`).join('') : `<div class="empty">${ic('cart')}<div>${esc(t('sell.cart_empty'))}</div><div class="small">${esc(t('sell.cart_empty_hint'))}</div></div>`}
     </div>
     <div class="cart-foot">
@@ -1625,8 +1653,8 @@ function refreshCartNumbers() {
   v.lines.forEach((l, i) => {
     const row = $(`.cl[data-line="${i}"]`); if (!row) return;
     $('[data-ref="lt"]', row).textContent = fmtRp(l.total);
-    $('[data-ref="up"]', row).textContent = '× ' + fmtRp(l.unit_price);
-    const pt = $('[data-ref="pt"]', row); pt.className = 'pt ' + l.type; pt.textContent = t(l.type);
+    const up = $('[data-ref="up"]', row); up.textContent = '× ' + fmtRp(l.unit_price); up.classList.toggle('special', !!l.special);
+    const pt = $('[data-ref="pt"]', row); pt.className = 'pt ' + (l.special ? 'khusus' : l.type); pt.textContent = t(l.special ? 'lp.badge' : l.type);
   });
   const tot = $('#cart-total'); if (tot) tot.textContent = fmtRp(v.total);
   const btn = $('#btn-pay'); if (btn) btn.disabled = !v.lines.length;
@@ -1810,7 +1838,7 @@ function openCustomerPicker(onPick, opts = {}) {
 function setCustomer(c) {
   if (!c || String(S.cart.customer_id) !== String(c.id)) S.cart.sendReceipt = false; // another customer: ask again
   S.cart.customer_id = c ? c.id : null;
-  if (!c && S.cart.method === 'hutang') { S.cart.method = 'tunai'; S.cart.paid = ''; }
+  if (!c && S.cart.method === 'hutang') { S.cart.method = ''; S.cart.paid = ''; }
   saveCart(); renderCart(); renderGrid();
   const pay = $('#pay'); if (pay) drawPay(pay.closest('.modal-bg'));
 }
@@ -1994,6 +2022,7 @@ function payCalc(v) {
 function payCalc0(v) {
   const c = S.cart, m = c.method, typed = String(c.paid).trim() !== '';
   let paid = v.total, change = 0, debt = 0, error = '';
+  if (!m) return { method: '', paid, change, debt, error: t('pay.pick_method'), parts: null }; // v81: the cashier taps the way of paying
   if (m === 'tunai') { paid = typed ? moneyVal(c.paid) : v.total; if (paid < v.total) error = t('pay.short', { amount: fmtRp(v.total - paid) }); change = Math.max(0, paid - v.total); }
   else if (m === 'hutang') { paid = Math.min(v.total, typed ? moneyVal(c.paid) : 0); debt = v.total - paid; if (!v.cust) error = t('pay.need_customer'); else if (debt <= 0) error = t('pay.no_debt'); }
   let parts = null;
@@ -2024,8 +2053,9 @@ function openPay() {
   // no survey step here any more: the voice survey / manual survey live inside the payment window and never block it
   closeCartSheet();
   if (S.cart.client_id !== VS.cid) { VS.asked = []; VS.cid = S.cart.client_id; VS.fail = ''; }
-  const el = openModal({ title: t('pay.title'), id: 'pay', focus: false, onClose: () => { stopVoice(); refreshCartNumbers(); }, body: '', foot: `<button class="btn" data-act="modal-close">${esc(t('cancel'))}</button><button class="btn primary big grow" id="pay-ok">${esc(t('pay.finish'))}</button>` });
+  const el = openModal({ title: t('pay.title'), id: 'pay', focus: false, onClose: () => { stopVoice(); refreshCartNumbers(); }, body: '', foot: `<button class="btn" data-act="modal-close" id="pay-back">‹ ${esc(t('pay.back'))}</button><button class="btn primary big grow" id="pay-ok">${esc(t('pay.finish'))}</button>` });
   drawPay(el);
+  if (!S.cart.method && !isTouch()) setTimeout(() => { const b = $('#pm-tunai', el); if (b && b.isConnected) b.focus(); }, 30);
   // v36 (owner: «عند الضغط ابدأ بدون سؤال الزبون»): Bayar starts the recording at once — no consent prompt (notice shown)
   if (voiceSurveyOn() && !S.cart.voice && settings().survey_auto !== false && !VS.on) { VS.auto = true; startVoice(); }
   $('#pay-ok', el).onclick = () => payOk();
@@ -2033,7 +2063,8 @@ function openPay() {
 function drawPay(bg) {
   const body = $('.modal-b', bg); if (!body) return;
   const v = cartView(), c = S.cart, m = c.method, cust = v.cust;
-  body.innerHTML = `<div id="vs-wrap">${voiceHTML()}</div>
+  body.innerHTML = `<div class="pay-steps" id="pay-steps"><span class="done">✓ ${esc(t('pay.step1'))}</span><span class="sep">›</span><b>2 · ${esc(t('pay.step2'))}</b></div>
+    <div id="vs-wrap">${voiceHTML()}</div>
     <div class="pay-total"><div class="k">${esc(t('total'))} · ${esc(t('sell.n_lines', { n: v.lines.length }))}</div><div class="v num" id="pay-total">${fmtRp(v.total)}</div></div>
     ${VOICE.on ? `<button class="toggle mute-chip pay-mute ${c.muted ? 'on' : ''}" id="pay-mute" data-act="sale-mute" aria-pressed="${c.muted ? 'true' : 'false'}">${muteChipHtml()}</button>` : ''}
     <button class="cust-chip ${cust ? 'set' : ''}" id="pay-cust" data-act="pick-customer">${ic('user')}<span class="grow ellipsis">${esc(cust ? cust.name : t('sell.walkin'))}</span>${cust && cust.debt_balance ? `<span class="badge red num">${esc(t('debt'))} ${fmtRp(cust.debt_balance)}</span>` : ''}</button>
@@ -2045,7 +2076,9 @@ function drawPay(bg) {
       <input class="input num" data-rule="num" id="pay-disc" inputmode="numeric" autocomplete="off" placeholder="0" value="${c.discount ? esc(fmtNum(moneyVal(c.discount))) : ''}">
       <div class="small" id="pay-disc-warn" role="status"></div>
     </div>
-    <div class="seg seg3" id="pay-m" role="radiogroup" aria-label="${esc(t('pay.method'))}" style="margin-top:12px">${['tunai', 'transfer', 'qris', 'kartu', 'hutang', 'campur'].map(x => `<button role="radio" id="pm-${x}" aria-checked="${m === x}" class="${m === x ? 'on' : ''}" data-act="pay-method" data-m="${x}">${esc(t('pm.' + x))}</button>`).join('')}</div>
+    ${extraFeeHTML(v)}
+    <div class="f pay-m-label" id="pay-m-label" style="margin-top:12px">${esc(t('pay.method'))} *${m ? '' : ` <span class="badge amber">${esc(t('pay.pick_method'))}</span>`}</div>
+    <div class="seg seg3 ${m ? '' : 'need'}" id="pay-m" role="radiogroup" aria-label="${esc(t('pay.method'))}">${['tunai', 'transfer', 'qris', 'kartu', 'hutang', 'campur'].map(x => `<button role="radio" id="pm-${x}" aria-checked="${m === x}" class="${m === x ? 'on' : ''}" data-act="pay-method" data-m="${x}">${esc(t('pm.' + x))}</button>`).join('')}</div>
     <div id="pay-detail" style="margin-top:12px">${m === 'tunai' ? `<div class="field"><label class="f" for="pay-cash">${esc(t('pay.cash_in'))}</label><input class="input money" data-rule="num" id="pay-cash" inputmode="numeric" autocomplete="off" placeholder="${esc(t('pay.exact'))}" value="${c.paid === '' ? '' : esc(fmtNum(moneyVal(c.paid)))}"></div>
         <div class="quick" id="pay-quick"><button class="btn xs" data-act="paid-set" data-v="">${esc(t('pay.exact'))}</button>${quickAmounts(v.total).map(a => `<button class="btn xs num" data-act="paid-set" data-v="${a}">${fmtShort(a)}</button>`).join('')}</div>`
       : m === 'hutang' ? `${cust ? '' : `<button class="btn block" data-act="pick-customer" id="pay-pick">${ic('user')} ${esc(t('pay.pick_customer'))}</button>`}
@@ -2057,7 +2090,7 @@ function drawPay(bg) {
         <div class="small" id="pay-sp-sum" role="status"></div>
         ${cust ? '' : `<p class="small muted" style="margin:6px 0 0">${esc(t('pay.split_debt_hint'))}</p>`}
         ${trBoxHTML()}`
-      : `<p class="muted" style="margin:4px 0">${esc(t('pay.check_' + m))}</p>${m === 'transfer' ? trBoxHTML() : ''}`}</div>
+      : m ? `<p class="muted" style="margin:4px 0">${esc(t('pay.check_' + m))}</p>${m === 'transfer' ? trBoxHTML() : ''}` : ''}</div>
     <div class="result" id="pay-result"></div>
     <details class="more" id="pay-more" ${c.channel !== 'toko' || c.promo ? 'open' : ''}><summary>${esc(t('pay.more'))}: ${esc(t('ch.' + (c.channel || 'toko')))}${c.promo ? ' · ' + esc(c.promo) : ''}</summary>
       <div class="chips" style="margin-top:6px">${CHANNELS.map(ch => `<button type="button" class="chip ${(c.channel || 'toko') === ch ? 'on' : ''}" data-act="channel" data-c="${ch}">${esc(t('ch.' + ch))}</button>`).join('')}</div>
@@ -2078,12 +2111,62 @@ function drawPay(bg) {
   disc.addEventListener('input', () => { S.cart.discount = disc.value.trim() === '' ? '' : String(moneyVal(disc.value)); saveCart(); payResult(bg); });
   disc.addEventListener('change', () => { disc.value = S.cart.discount ? fmtNum(moneyVal(S.cart.discount)) : ''; });
   disc.addEventListener('keydown', e => { if (e.key === 'Enter') payOk(); });
+  bindFeeBox(bg);
   vsShowText(); vsTick();
   bindRsBox(bg);
   const slipIn = $('#pay-slip', body); if (slipIn) slipIn.onchange = () => { const f = slipIn.files[0]; if (f) trScan(f, bg); }; // v57
   payResult(bg);
   const spFirst = $('#pay-sp-transfer', body);
   if ((cash || spFirst) && !isTouch()) setTimeout(() => (cash || spFirst).focus(), 30);
+}
+/* v81 (staff 2026-12-08: «No notes feature/menu for additional costs (ongkir)»): "+ Biaya tambahan" on the bill — ongkir / bongkar /
+   lainnya, the amount and a note; it is added to the total, printed on the receipt with its note and kept with the sale (extra_fee). */
+function extraFeeHTML(v) {
+  const c = S.cart, open = c.feeOpen || v.extraFee > 0;
+  if (!open) return `<button type="button" class="btn sm" id="pay-fee-add" data-act="fee-open" style="margin-top:10px">+ ${esc(t('fee.add'))}</button>`;
+  const k = FEE_KINDS.includes(c.feeKind) ? c.feeKind : 'ongkir';
+  return `<div class="feebox" id="pay-fee-box"><div class="row"><b class="grow">${esc(t('fee.title'))}</b><button type="button" class="icon-btn ghost sm" data-act="fee-remove" id="pay-fee-x" aria-label="${esc(t('fee.remove'))}">${ic('x')}</button></div>
+    <div class="chips" style="margin:6px 0">${FEE_KINDS.map(x => `<button type="button" class="chip ${x === k ? 'on' : ''}" data-act="fee-kind" data-k="${x}">${esc(t('fee.k_' + x))}</button>`).join('')}</div>
+    <div class="grid2"><div class="field" style="margin:0"><label class="f" for="pay-fee">${esc(t('amount'))} (Rp)</label><input class="input money" data-rule="num" id="pay-fee" inputmode="numeric" autocomplete="off" placeholder="0" value="${c.fee ? esc(fmtNum(moneyVal(c.fee))) : ''}"></div>
+    <div class="field" style="margin:0"><label class="f" for="pay-fee-note">${esc(t('fee.note'))}</label><input class="input" id="pay-fee-note" maxlength="80" autocomplete="off" placeholder="${esc(t('fee.note_ph'))}" value="${esc(c.feeNote || '')}"></div></div>
+    <div class="small red" id="pay-fee-err" role="alert"></div></div>`;
+}
+function bindFeeBox(bg) {
+  const a = $('#pay-fee', bg), n = $('#pay-fee-note', bg);
+  if (a) {
+    a.addEventListener('input', () => { S.cart.fee = a.value.trim() === '' ? '' : String(moneyVal(a.value)); saveCart(); payResult(bg); });
+    a.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (n) n.focus(); } });
+  }
+  if (n) n.addEventListener('input', () => { S.cart.feeNote = n.value.slice(0, 80); saveCart(); });
+}
+/* v81 (staff 2026-12-08: «Special prices for each item in invoices … entered manually, not following the system price»): the line's
+   unit price is a button; the price typed there is for this invoice only (the product keeps its price). Below the system price it counts
+   as a discount, so a cashier above the discount limit asks the manager, as for any discount. */
+function openLinePrice(i) {
+  const line = S.cart.lines[i]; if (!line) return;
+  const v = cartView(), l = v.lines[i]; if (!l) return;
+  const el = openModal({ title: t('lp.title'), id: 'lp-sheet', body: `<div class="small muted">${esc(l.p.name)} · <span class="num">${esc(fmtQty(line.qty))} ${esc(l.p.unit || '')}</span></div>
+      <div class="sumrow" style="margin:8px 0"><span>${esc(t('lp.system'))} (${esc(t(l.type))})</span><b class="num" id="lp-sys">${fmtRp(l.sys_price)}</b></div>
+      <div class="field"><label class="f" for="lp-price">${esc(t('lp.price'))} (Rp)</label><input class="input money" data-rule="num" id="lp-price" inputmode="numeric" autocomplete="off" value="${l.special ? esc(fmtNum(l.unit_price)) : ''}" placeholder="${esc(fmtNum(l.sys_price))}"></div>
+      <div class="sumrow"><span>${esc(t('lp.line_total'))}</span><b class="num" id="lp-total">${fmtRp(l.total)}</b></div>
+      <div class="small" id="lp-hint" role="status"></div>`,
+    foot: `${l.special ? `<button class="btn" id="lp-reset">${esc(t('lp.reset'))}</button>` : `<button class="btn" data-act="modal-close">${esc(t('cancel'))}</button>`}<button class="btn primary grow" id="lp-ok">${esc(t('save'))}</button>` });
+  const inp = $('#lp-price', el), tot = $('#lp-total', el), hint = $('#lp-hint', el);
+  const draw = () => {
+    const pr = moneyVal(inp.value), use = pr > 0 ? pr : l.sys_price;
+    tot.textContent = fmtRp(Math.round(line.qty * use));
+    const below = pr > 0 && pr < l.sys_price;
+    hint.className = 'small ' + (below ? 'amber' : 'muted');
+    hint.textContent = below ? t(S.role === 'kasir' ? 'lp.below_kasir' : 'lp.below', { n: fmtPct1(Math.round((1 - pr / l.sys_price) * 1000) / 10) }) : pr > l.sys_price ? t('lp.above') : '';
+  };
+  inp.addEventListener('input', draw);
+  const done = price => { const ln = S.cart.lines[i]; if (ln) { if (price > 0 && price !== l.sys_price) ln.price = price; else delete ln.price; saveCart(); } closeModal(); renderCart(); };
+  $('#lp-ok', el).onclick = () => done(moneyVal(inp.value));
+  inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); done(moneyVal(inp.value)); } });
+  const rs = $('#lp-reset', el); if (rs) rs.onclick = () => done(0);
+  draw();
+  let typed = false; inp.addEventListener('input', () => { typed = true; }, { once: true });
+  setTimeout(() => { if (inp.isConnected && !typed) { inp.focus(); inp.select(); } }, 40); // never select over what is already being typed
 }
 /* (07 Oct) "Kirim struk": a new customer gives a phone number (first receipt free → saved as a customer); a known customer
    who already got one pays receipt_send_fee when the toggle is on (a visible line on the bill). Without it: printed / screen receipt. */
@@ -2130,7 +2213,8 @@ function payResult(bg) {
     const sm = $('#pay-sp-sum', bg); if (sm) sm.textContent = p.parts.length ? p.parts.map(x => t('pm.' + x.method) + ' ' + fmtRp(x.amount)).join(' + ') + (p.debt > 0 ? ' + ' + t('pm.hutang') + ' ' + fmtRp(p.debt) : '') + ' = ' + fmtRp(v.total) : '';
   }
   trUpdate(bg, v, p); // v57: the transfer box follows the transfer part (split payment) and checks the slip's amount
-  const ok = $('#pay-ok', bg); if (ok) { ok.disabled = !!p.error; if (!saving) ok.textContent = needDiscApproval(v) ? t('disc.ask') : t('pay.finish'); }
+  const fe = $('#pay-fee-err', bg); if (fe) fe.textContent = v.extraFee > 1000000000 ? t('fee.too_big') : '';
+  const ok = $('#pay-ok', bg); if (ok) { ok.disabled = !!p.error || v.extraFee > 1000000000; if (!saving) ok.textContent = needDiscApproval(v) ? t('disc.ask') : t('pay.finish'); }
   // v16: live discount % against the limit
   const tot = $('#pay-total', bg); if (tot) tot.textContent = fmtRp(v.total);
   const pb = $('#pay-disc-pct', bg), w = $('#pay-disc-warn', bg);
@@ -2153,6 +2237,7 @@ function buildSaleRequest(v, pay) {
     payments: pay.method === 'campur' ? pay.parts : undefined, // v51: the parts of a split payment (the server keeps them)
     survey: manual ? sv.answers : [], survey_consent: manual || !!vo, survey_transcript: vo ? vsClean(vo.text) : '', // transcript only when a recording ran (v36: it starts by itself on Bayar)
     channel: c.channel || 'toko', promo_code: cleanPromo(c.promo), notes: '', send_receipt: v.send,
+    ...(v.extraFee > 0 ? { extra_fee: v.extraFee, extra_fee_note: v.extraNote } : {}), // v81
     ...trRequest(v, pay) // v57: the store account the transfer went to, the slip photo, the sender's bank and the transfer no.
   };
 }
@@ -2164,7 +2249,7 @@ function receiptFromCart(v, pay, req) {
     subtotal: v.subtotal, discount: v.discount, member_disc: v.memberDisc, member: v.mem ? { pct: v.mem.pct, purchase_no: v.mem.n, member_no: v.mem.no } : null,
     customer_email: v.cust ? v.cust.email || '' : '', total: v.total, method: pay.method, paid: pay.paid, change: pay.change, debt: pay.debt, status: 'ok',
     parts: pay.method === 'campur' && pay.parts.length > 1 ? pay.parts.map(x => ({ m: x.method, a: x.amount })) : null,
-    promo_code: req.promo_code, channel: req.channel, debt_after: v.cust ? int(v.cust.debt_balance) + pay.debt : 0, send_fee: v.sendFee, send_receipt: v.send,
+    promo_code: req.promo_code, channel: req.channel, debt_after: v.cust ? int(v.cust.debt_balance) + pay.debt : 0, send_fee: v.sendFee, send_receipt: v.send, extra_fee: v.extraFee, extra_fee_note: v.extraNote,
     recorded: !!(S.cart.voice && S.cart.voice.consent) // v36: the printed notice "Transaksi direkam untuk layanan & keamanan"
   };
 }
@@ -2458,10 +2543,11 @@ function receiptLinesHTML(rc) {
     <div class="r2"><span>${esc(t('rc.cashier'))}</span><span>${esc(rc.cashier)}</span></div>
     <div class="r2"><span>${esc(t('rc.customer'))}</span><span>${esc(rc.customer_name)}</span></div>
     <div class="ln"></div>${rows}<div class="ln"></div>
-    ${rc.discount ? `<div class="r2"><span>${esc(t('rc.subtotal'))}</span><span>${esc(NF.format(rc.subtotal))}</span></div>` : ''}
+    ${rc.discount || int(rc.extra_fee) ? `<div class="r2"><span>${esc(t('rc.subtotal'))}</span><span>${esc(NF.format(rc.subtotal))}</span></div>` : ''}
     ${rc.member_disc ? `<div class="r2" id="rc-mdisc"><span>${esc(t('mem.disc_line', { pct: fmtPct1(rc.member && rc.member.pct) }))}</span><span>-${esc(NF.format(rc.member_disc))}</span></div>` : ''}
     ${int(rc.discount) - int(rc.member_disc) > 0 ? `<div class="r2" id="rc-disc"><span>${esc(t('disc.label'))}</span><span>-${esc(NF.format(int(rc.discount) - int(rc.member_disc)))}</span></div>` : ''}
     ${int(rc.send_fee) ? `<div class="r2" id="rc-sendfee"><span>${esc(t('rs.fee_line'))}</span><span>${esc(NF.format(rc.send_fee))}</span></div>` : ''}
+    ${int(rc.extra_fee) ? `<div class="r2" id="rc-extrafee"><span>${esc(rc.extra_fee_note || t('fee.title'))}</span><span>${esc(NF.format(rc.extra_fee))}</span></div>` : ''}
     ${rc.promo_code ? `<div class="r2"><span>${esc(t('pay.promo'))}</span><span>${esc(rc.promo_code)}</span></div>` : ''}
     <div class="r2 big"><span>${esc(t('total'))}</span><span>${esc(fmtRp(rc.total))}</span></div>
     <div class="r2"><span>${esc(t('rc.paid'))} (${esc(t('pm.' + rc.method))})</span><span>${esc(NF.format(rc.paid))}</span></div>
@@ -2485,6 +2571,7 @@ function receiptText(rc) {
   out.push(`${t('rc.no')}: ${rc.invoice_no}${rc.cashier ? ' · ' + rc.cashier : ''}`, `${t('rc.date')}: ${fmtDateTime(rc.sale_time, rc.sale_date)}`, `${t('rc.cashier')}: ${rc.cashier}`, `${t('rc.customer')}: ${rc.customer_name}`, L2);
   rc.lines.forEach(l => out.push(`${l.name}${l.price_type === 'grosir' ? ' (grosir)' : ''}`, `  ${l.g ? `${fmtGrams(l.g)} × ${fmtRp(l.unit_price)}/${fmtGrams(l.gu || 1000)}` : `${fmtQty(l.qty)} x ${fmtRp(l.unit_price)}`} = ${fmtRp(l.line_total)}`));
   if (int(rc.send_fee)) out.push(`${t('rs.fee_line')}: ${fmtRp(rc.send_fee)}`);
+  if (int(rc.extra_fee)) out.push(`${rc.extra_fee_note || t('fee.title')}: ${fmtRp(rc.extra_fee)}`);
   out.push(L2, `*${t('total')}: ${fmtRp(rc.total)}*`, `${t('rc.paid')} (${t('pm.' + rc.method)}): ${fmtRp(rc.paid)}`);
   (rc.parts || []).forEach(x => out.push(`  ${t('pm.' + x.m)}: ${fmtRp(x.a)}`));
   if (rc.change) out.push(`${t('pay.change')}: ${fmtRp(rc.change)}`);
@@ -2710,7 +2797,7 @@ function rcFromSale(x, items) {
     customer_name: x.customer_name || t('sell.walkin'), customer_phone: c ? c.phone || '' : '', customer_id: x.customer_id, customer_email: c ? c.email || '' : '',
     lines: (items || []).map(l => { const pr = prodById(l.product_id); return { name: l.name, unit: (pr || {}).unit || '', qty: num(l.qty), unit_price: int(l.unit_price), price_type: l.price_type || '', line_total: int(l.line_total), ...(pr && isWeighed(pr, l.qty) ? { g: toGrams(pr, l.qty), gu: gPer(pr) } : {}) }; }),
     subtotal: int(x.subtotal), discount: int(x.discount), member_disc: 0, member: null, total: int(x.total), method: x.payment_method || 'tunai', paid: int(x.paid_amount), change: 0, debt: int(x.debt_amount),
-    parts: Array.isArray(parts) && parts.length > 1 ? parts.map(p => ({ m: p.m, a: int(p.a) })) : null, send_fee: int(x.send_fee), promo_code: x.promo_code || '', channel: x.channel || '',
+    parts: Array.isArray(parts) && parts.length > 1 ? parts.map(p => ({ m: p.m, a: int(p.a) })) : null, send_fee: int(x.send_fee), extra_fee: int(x.extra_fee), extra_fee_note: x.extra_fee_note || '', promo_code: x.promo_code || '', channel: x.channel || '',
     approved_by: x.approved_by || '', status: x.status || 'ok', voided: x.status === 'void', copy: true
   };
 }
@@ -2752,10 +2839,11 @@ function receiptPlain(rc) {
   out.push(L2, `${tid('rc.no')}: ${rc.invoice_no}${rc.cashier ? ' · ' + rc.cashier : ''}`, `${tid('rc.date')}: ${fmtDateTime(rc.sale_time, rc.sale_date)}`, `${tid('rc.cashier')}: ${rc.cashier}`, `${tid('rc.customer')}: ${rc.customer_name}`, L2);
   rc.lines.forEach(l => out.push(l.name, `  ${l.g ? `${fmtGrams(l.g)} × ${fmtRp(l.unit_price)}/${fmtGrams(l.gu || 1000)}` : `${fmtQty(l.qty)} x ${fmtRp(l.unit_price)}`} = ${fmtRp(l.line_total)}`));
   out.push(L2);
-  if (rc.discount) out.push(`${tid('rc.subtotal')}: ${fmtRp(rc.subtotal)}`);
+  if (rc.discount || int(rc.extra_fee)) out.push(`${tid('rc.subtotal')}: ${fmtRp(rc.subtotal)}`);
   if (rc.member_disc) out.push(`${tid('mem.disc_line', { pct: fmtPct1(rc.member && rc.member.pct) })}: -${fmtRp(rc.member_disc)}`);
   if (int(rc.discount) - int(rc.member_disc) > 0) out.push(`${tid('disc.label')}: -${fmtRp(int(rc.discount) - int(rc.member_disc))}`);
   if (int(rc.send_fee)) out.push(`${tid('rs.fee_line')}: ${fmtRp(rc.send_fee)}`);
+  if (int(rc.extra_fee)) out.push(`${rc.extra_fee_note || tid('fee.title')}: ${fmtRp(rc.extra_fee)}`);
   out.push(`${tid('total')}: ${fmtRp(rc.total)}`, `${tid('rc.paid')} (${tid('pm.' + rc.method)}): ${fmtRp(rc.paid)}`);
   (rc.parts || []).forEach(x => out.push(`  ${tid('pm.' + x.m)}: ${fmtRp(x.a)}`));
   if (rc.change) out.push(`${tid('pay.change')}: ${fmtRp(rc.change)}`);
@@ -3818,12 +3906,13 @@ RENDER.kas = function () {
         <button class="btn" id="kas-exp" data-act="expense">${ic('wallet')} ${esc(t('kas.btn_exp'))}</button>
         <button class="btn primary" id="kas-close" data-act="shift-close">${ic('lock')} ${esc(t('kas.btn_close'))}</button>
       </div></div>
-      <div class="card pad" style="margin-top:12px"><b>${esc(t('kas.moves'))}</b><div class="list" id="kas-moves" style="margin-top:8px">${shiftMoves(sh).slice().reverse().map(m => `<div class="row small"><span class="badge ${m.type === 'in' ? 'ok' : 'gray'}">${m.type === 'in' ? '+' : '−'}</span><span class="grow">${esc(m.note || '')}</span><b class="num">${fmtRp(m.amount)}</b></div>`).join('') || `<div class="muted small">${esc(t('no_data'))}</div>`}</div></div>`;
+      <div class="card pad" style="margin-top:12px"><b>${esc(t('kas.moves'))}</b><div class="list" id="kas-moves" style="margin-top:8px">${pend.filter(e => e.kind === 'cash_move' || e.data.paid_from === 'kas').slice().reverse().map(e => `<div class="row small" data-pending="${esc(e.id)}"><span class="badge warn">${e.kind === 'cash_move' && e.data.type === 'in' ? '+' : '−'}</span><span class="grow">${esc(e.kind === 'expense' ? t('excat.' + e.data.category) + (e.data.note ? ': ' + e.data.note : '') : e.data.note || '')} <span class="badge warn">${esc(t('kas.pending_one'))}</span></span><b class="num">${fmtRp(e.data.amount)}</b></div>`).join('')}${shiftMoves(sh).slice().reverse().map(m => `<div class="row small"><span class="badge ${m.type === 'in' ? 'ok' : 'gray'}">${m.type === 'in' ? '+' : '−'}</span><span class="grow">${esc(m.note || '')}</span><b class="num">${fmtRp(m.amount)}</b></div>`).join('') || `<div class="muted small">${esc(t('no_data'))}</div>`}</div></div>`;
   v.innerHTML = `<div class="wrapc"><h1>${esc(t('tab.kas'))}</h1><div class="rep-banner" hidden></div>${inner}</div>`;
   updateReportBanner();
   const or = openingRequest(); if (or && or.status === 'pending' && !RENDER.kasChecking) { RENDER.kasChecking = true; checkMyRequests().finally(() => { RENDER.kasChecking = false; }); }
 };
 function openCashMove(type) {
+  const cmCid = uuid();
   const el = openModal({
     title: type === 'in' ? t('kas.btn_in') : t('kas.btn_out'), id: 'cash-move',
     body: `<div class="field"><label class="f" for="cm-amt">${esc(t('amount'))} (Rp)</label><input class="input money" data-rule="num" id="cm-amt" inputmode="numeric" autofocus></div>
@@ -3835,7 +3924,7 @@ function openCashMove(type) {
     if (!(amount > 0)) { err.textContent = t('amount_invalid'); return; }
     if (!note) { err.textContent = t('required') + ': ' + t('notes'); return; }
     $('#cm-ok', el).disabled = true;
-    const data = { type, amount, note };
+    const data = { client_id: cmCid, type, amount, note }; // v81: this form's id — a resend is recorded once
     try { const r = await api('cash_move', data); if (r.shift) S.shift = r.shift; saveCache(); dropModal(el); toast(t('saved'), 'ok'); }
     catch (e) {
       if (isRetryable(e)) { queueOp('cash_move', 'cash_move', data); dropModal(el); toast(t('outbox.queued'), 'warn'); }
@@ -3851,7 +3940,9 @@ function openExpense() {
   // (item, qty, unit price → line total; the sum must equal the amount). With a read invoice every line is compared
   // (number of items, qty, price, total) and each difference is shown in red; a difference needs a reason and goes to
   // the manager / accountant. Without the AI (no key / unreadable photo) it is "cek manual" — saving is never blocked.
-  const E = { from: S.shift ? 'kas' : 'lain', amount: 0, note: '', photo_id: '', thumb: '', scan: null, scanning: false, scanErr: '', reason: '', lines: [], cat: 'lain' };
+  // v81 (staff 2026-12-08: «we enter an expense, but it does not appear in the history … after a refresh it appears twice»): the form
+  // has its own id (cid), sent with it — the server records it once however often it arrives (a slow answer, then the outbox)
+  const E = { from: S.shift ? 'kas' : 'lain', amount: 0, note: '', photo_id: '', thumb: '', scan: null, scanning: false, scanErr: '', reason: '', lines: [], cat: 'lain', cid: uuid() };
   const el = openModal({
     title: t('kas.btn_exp'), id: 'expense', focus: false, body: '',
     foot: `<button class="btn" data-act="modal-close">${esc(t('cancel'))}</button><button class="btn primary" id="ex-ok">${esc(t('save'))}</button>`
@@ -3950,7 +4041,7 @@ function openExpense() {
     if (li.error) { err.textContent = t('ex.line_bad'); const f = $(`[data-exl-${li.field}="${li.row}"]`, el); if (f) f.focus(); return; }
     if (linesOff()) { err.textContent = t('ex.lines_off', { lines: fmtRp(linesSum()), amount: fmtRp(E.amount) }); return; }
     if (mismatch() && !E.reason.trim()) { err.textContent = t('ex.mm_need_reason'); const r = $('#ex-reason', el); if (r) r.focus(); return; }
-    const data = { expense_date: today(), category: $('#ex-cat', el).value, amount: E.amount, note: E.note.trim(), paid_from: E.from };
+    const data = { client_id: E.cid, expense_date: today(), category: $('#ex-cat', el).value, amount: E.amount, note: E.note.trim(), paid_from: E.from };
     if (li.lines.length) data.lines = li.lines.map(l => ({ name: l.name, qty: l.qty, unit_price: l.unit_price }));
     if (E.photo_id) data.photo_id = E.photo_id;
     if (mismatch()) data.mismatch_reason = E.reason.trim();
@@ -3959,7 +4050,8 @@ function openExpense() {
       const r = await api('save_expense', data); dropModal(el);
       const st = r.check && r.check.status, review = st === 'selisih' || st === 'cek_manual';
       toast(t('ex.saved', { amount: fmtRp(data.amount) }) + (review && r.check_request_id ? ' — ' + t('ex.sent_review') : ''), st === 'selisih' ? 'warn' : 'ok', review ? 5000 : undefined);
-      if (E.from === 'kas') await refreshData(true);
+      if (r.shift) { S.shift = r.shift; saveCache(); } // v81: the drawer with this expense, shown at once
+      if (E.from === 'kas') refreshData(true);
     }
     catch (e) {
       if (e && e.code === 'MISMATCH') { err.textContent = e.message || t('ex.mm_title'); $('#ex-ok', el).disabled = false; return; }
@@ -4147,7 +4239,7 @@ RENDER.more = function () {
 const payAccounts = () => (Array.isArray(settings().bank_accounts) ? settings().bank_accounts : []).filter(a => a && a.active !== false && a.id);
 function openPayment(c) {
   const P = { method: 'tunai', amount: int(c.debt_balance), date: today(), bank: '', ref: '', account_id: '', photo_id: '', slip: null, thumb: '', scanning: false, scanErr: '',
-    docs: null, docsErr: '', alloc: {}, reason: '', note: '', saving: false };
+    docs: null, docsErr: '', alloc: {}, reason: '', note: '', saving: false, cid: uuid() }; // v81: cid — this form's id (a resend is recorded once)
   const el = openModal({
     title: t('more.debt_pay'), id: 'debt-pay', focus: false, body: '',
     foot: `<button class="btn" data-act="modal-close">${esc(t('cancel'))}</button><button class="btn primary" id="py-ok">${esc(t('save'))}</button>`
@@ -4264,7 +4356,7 @@ function openPayment(c) {
     if (P.amount > c.debt_balance) { err.textContent = t('more.amount_exceeds'); return; }
     if (mismatch() && !P.reason) { err.textContent = t('py.err_reason'); const r = $('#py-reason', body); if (r) r.focus(); return; }
     const ae = allocError(); if (ae) { err.textContent = ae; return; }
-    const data = { customer_id: c.id, amount: P.amount, method: P.method, note: String(P.note || '').trim(), pay_date: P.date || today() };
+    const data = { client_id: P.cid, customer_id: c.id, amount: P.amount, method: P.method, note: String(P.note || '').trim(), pay_date: P.date || today() };
     if (P.method !== 'tunai') {
       if (P.bank) data.bank = P.bank;
       if (P.ref) data.transfer_ref = P.ref;
@@ -4451,16 +4543,53 @@ function rkOpenHTML() {
       <div class="small muted">${esc(t('rk.fin_by', { name: r.started_by || r.user || '', time: fmtDateTime(r.started_at || r.repack_time) }))}</div>
       <div style="margin-top:6px">${rkMgr() ? `<button class="btn xs primary" data-act="rk-fin" data-id="${esc(r.repack_id)}">${ic('check')} ${esc(t('rk.fin_btn'))}</button>` : `<span class="badge amber">${esc(t('rk.wait_mgr'))}</span>`}</div></div>`).join('')}</div>`;
 }
+/* v81 (staff 2026-12-08: «the repacking menu is unclear and cannot record repacking … we use manual forms, so there is no backup»):
+   a pack that is not set up yet is not in the list above, so it could not be recorded. "Kemasan belum ada" asks the manager to set
+   it up (the bulk — any product that is not a pack —, the pack to make, its content, its materials) right from here; the manager
+   and the owner get it as a notice. Setting a pack up (and its cost: curah + bahan) stays the manager's, in the owner app. */
+function openRkAsk(bulkId) {
+  const items = S.products.filter(p => p.active !== false && !(num(p.repack_from) > 0) && String(p.category || '').toLowerCase() !== 'bahan kemasan')
+    .sort((a, b) => ((b.repackable === true) - (a.repackable === true)) || String(a.name).localeCompare(String(b.name)))
+    .map(b => ({ id: String(b.id), label: b.name, keys: b.category || '', sub: `${t('stock')} ${fmtQty(b.stock)} ${b.unit || ''}` }));
+  const A = { bulk: bulkId && prodById(bulkId) ? String(bulkId) : '' };
+  const el = openModal({
+    title: t('rk.ask_title'), id: 'rk-ask', focus: false,
+    body: `<p class="small muted" style="margin-top:0">${esc(t('rk.ask_hint'))}</p>
+      <div class="field"><label class="f" for="rka-bulk-q">${esc(t('rk.f_bulk'))} *</label><div id="rka-bulk"></div></div>
+      <div class="field"><label class="f" for="rka-pack">${esc(t('rk.ask_pack'))} *</label><input class="input" id="rka-pack" maxlength="80" autocomplete="off" placeholder="${esc(t('rk.ask_pack_ph'))}"></div>
+      <div class="field"><label class="f" for="rka-size">${esc(t('rk.ask_size'))}</label><input class="input" id="rka-size" maxlength="40" autocomplete="off" placeholder="${esc(t('rk.ask_size_ph'))}"></div>
+      <div class="field"><label class="f" for="rka-mats">${esc(t('rk.ask_mats'))}</label><input class="input" id="rka-mats" maxlength="200" autocomplete="off" placeholder="${esc(t('rk.ask_mats_ph'))}"></div>
+      <div class="field"><label class="f" for="rka-note">${esc(t('notes'))}</label><input class="input" id="rka-note" maxlength="200" autocomplete="off"></div>
+      <div class="err" id="rka-err" role="alert"></div>`,
+    foot: `<button class="btn" data-act="modal-close">${esc(t('close'))}</button><button class="btn primary" id="rka-ok">${ic('send')} ${esc(t('rk.ask_send'))}</button>`
+  });
+  const bp = KPick.mount($('#rka-bulk', el), { id: 'rka-bulk', items, placeholder: t('rk.bulk_ph'), empty: t('rk.no_match'), label: t('rk.f_bulk'), onChange: id => { A.bulk = id; } });
+  if (A.bulk) bp.set(A.bulk, true);
+  const ok = $('#rka-ok', el), err = $('#rka-err', el);
+  ok.onclick = async () => {
+    err.textContent = '';
+    const pack = $('#rka-pack', el).value.trim();
+    if (!A.bulk) { err.textContent = t('rk.pick_bulk'); return; }
+    if (!pack) { err.textContent = t('required') + ': ' + t('rk.ask_pack'); $('#rka-pack', el).focus(); return; }
+    ok.disabled = true;
+    try {
+      await api('repack_setup_ask', { bulk_id: Number(A.bulk) || A.bulk, pack, size: $('#rka-size', el).value.trim(), materials: $('#rka-mats', el).value.trim(), note: $('#rka-note', el).value.trim() });
+      closeModal(); toast(t('rk.ask_sent'), 'ok', 4000);
+    } catch (e) { ok.disabled = false; err.textContent = e instanceof NetError ? t('rk.need_online') : errMsg(e); }
+  };
+}
 function openRepack() {
   const mgr = rkMgr(), bulks = rkBulkItems();
   const R = { cid: uuid(), bulk: '', pack: '' }; // one client id per form: a double tap / retry / resend is recorded once
   const el = openModal({
     title: t('rk.title'), id: 'repack', focus: false,
-    body: `<p class="small muted" style="margin-top:0">${esc(t(mgr ? 'rk.hint_mgr' : 'rk.hint'))}</p>
+    body: `<ol class="rk-steps" id="rk-steps"><li>${esc(t('rk.st1'))}</li><li>${esc(t('rk.st2'))}</li><li>${esc(t('rk.st3'))}</li><li>${esc(t('rk.st4'))}</li><li>${esc(t('rk.st5'))}</li></ol>
+      <p class="small muted" style="margin-top:0">${esc(t(mgr ? 'rk.hint_mgr' : 'rk.hint'))}</p>
       <div id="rk-open">${rkOpenHTML()}</div>
       ${bulks.length ? '' : `<div class="empty" id="rk-none">${esc(t('rk.none'))}</div>`}
       <div class="field"><label class="f" for="rk-bulk-q">1. ${esc(t('rk.f_bulk'))}</label><div id="rk-bulk"></div><div id="rk-info" class="small muted" style="margin-top:4px"></div></div>
-      <div class="field"><label class="f" for="rk-pack-q">2. ${esc(t('rk.f_pack'))}</label><div id="rk-pack"></div><div id="rk-pack-info" class="small muted" style="margin-top:4px"></div></div>
+      <div class="field"><label class="f" for="rk-pack-q">2. ${esc(t('rk.f_pack'))}</label><div id="rk-pack"></div><div id="rk-pack-info" class="small muted" style="margin-top:4px"></div>
+        <div class="rk-ask small" style="margin-top:6px">${esc(t('rk.ask_q'))} <button type="button" class="btn xs" id="rk-ask-open">${ic('plus')} ${esc(t(mgr ? 'rk.ask_btn_mgr' : 'rk.ask_btn'))}</button></div></div>
       <div class="field"><label class="f" for="rk-amount">3. ${esc(t('rk.f_amount'))} (<span id="rk-unit">—</span>)</label><input class="input num" id="rk-amount" data-rule="num" inputmode="decimal" autocomplete="off"></div>
       <div class="rp-preview" id="rk-calc"></div>
       <div class="grid2"><div class="field"><label class="f" for="rk-cost">${esc(t('rk.extra_cost'))} (Rp)</label><input class="input num" id="rk-cost" data-rule="num" inputmode="numeric" autocomplete="off" placeholder="${esc(t('rk.extra_ph'))}"></div>
@@ -4505,6 +4634,7 @@ function openRepack() {
   KPick.mount($('#rk-bulk', el), { id: 'rk-bulk', items: bulks, placeholder: t('rk.bulk_ph'), empty: t('rk.no_match'), label: t('rk.f_bulk'),
     onChange: id => { R.bulk = id; R.pack = ''; const its = rkPackItems(prodById(id)); pack.setItems(its); pack.set(its.length === 1 ? its[0].id : '', true); R.pack = pack.value; $('#rk-err', el).textContent = ''; draw(); if (id) { if (R.pack) amount.focus(); else pack.focus(); } } });
   amount.addEventListener('input', () => { $('#rk-err', el).textContent = ''; draw(); });
+  $('#rk-ask-open', el).onclick = () => openRkAsk(R.bulk); // v81
   $('#rk-cost', el).addEventListener('change', e => { const x = moneyVal(e.target.value); e.target.value = x ? fmtNum(x) : ''; });
   draw();
   const ok = $('#rk-ok', el), err = $('#rk-err', el), res = $('#rk-res', el);
@@ -4888,6 +5018,10 @@ const ACT = {
   'grosir-toggle': () => { S.cart.grosir = !S.cart.grosir; saveCart(); refreshCartNumbers(); toast(S.cart.grosir ? t('sell.grosir_on') : t('sell.grosir_off'), '', 1600); focusSearch(); },
   'pick-customer': () => openCustomerPicker(c => setCustomer(c)),
   'line-del': el => { S.cart.lines.splice(+el.dataset.i, 1); saveCart(); renderCart(); renderGrid(); focusSearch(); },
+  'line-price': el => openLinePrice(+el.dataset.i),
+  'fee-open': el => { S.cart.feeOpen = true; saveCart(); const bg = el.closest('.modal-bg'); drawPay(bg); const a = $('#pay-fee', bg); if (a) a.focus(); },
+  'fee-remove': el => { S.cart.feeOpen = false; S.cart.fee = ''; S.cart.feeNote = ''; S.cart.feeKind = ''; saveCart(); drawPay(el.closest('.modal-bg')); },
+  'fee-kind': el => { S.cart.feeKind = el.dataset.k; saveCart(); const bg = el.closest('.modal-bg'); $$('[data-act="fee-kind"]', bg).forEach(b => b.classList.toggle('on', b === el)); },
   'qty-inc': el => { const l = S.cart.lines[+el.dataset.i], nq = roundQty(Math.floor(l.qty + 1e-9) + 1), pp = prodById(l.product_id), sb = pp ? shelfBlock(pp, nq) : ''; if (sb) { beep(); toast(sb, 'err', 5000); return; } l.qty = nq; saveCart(); renderCart(); renderGrid(); speakQtyLater(l.product_id); },
   'qty-dec': el => { const i = +el.dataset.i, l = S.cart.lines[i]; const nq = l.qty > 1 ? roundQty(Math.ceil(l.qty - 1e-9) - 1) : 0; if (nq <= 0) S.cart.lines.splice(i, 1); else l.qty = nq; saveCart(); renderCart(); renderGrid(); if (nq > 0) speakQtyLater(l.product_id); },
   'sale-mute': () => toggleSaleMute(),
@@ -5009,7 +5143,7 @@ const I18N = {
     'gate.title': 'Buka Kasir', 'gate.hint': 'hitung uang awal di laci sebelum mulai jualan', 'gate.opening': 'Uang awal di laci', 'gate.open': 'Buka Kasir',
     'gate.already': 'Kasir sudah terbuka', 'gate.opened': 'Kasir dibuka dengan {amount}', 'gate.need_online': 'Buka kasir perlu koneksi internet',
     'sell.search_ph': 'Cari nama barang / scan barcode', 'sell.camera': 'Scan dengan kamera', 'sell.camera_hint': 'Arahkan kamera ke barcode', 'sell.camera_fail': 'Kamera tidak bisa dibuka', 'scan.denied': 'Izin kamera ditolak. Ketuk ikon 🔒 di sebelah alamat (atau ⋮ → Setelan situs) → Kamera → Izinkan, lalu coba lagi.', 'scan.none': 'Kamera tidak ditemukan di perangkat ini — pakai pemindai barcode atau ketik kodenya di kotak cari.', 'scan.busy': 'Kamera sedang dipakai aplikasi lain — tutup aplikasi itu lalu coba lagi.',
-    'sell.products': 'Daftar barang', 'sell.cart': 'Keranjang', 'sell.pay': 'BAYAR', 'sell.n_lines': '{n} barang', 'sell.walkin': 'Pembeli umum',
+    'sell.products': 'Daftar barang', 'sell.cart': 'Keranjang', 'sell.pay': 'LANJUT ›', 'sell.n_lines': '{n} barang', 'sell.walkin': 'Pembeli umum',
     'sell.cart_empty': 'Keranjang kosong', 'sell.cart_empty_hint': 'Scan barcode atau ketuk barang', 'sell.clear': 'Kosongkan', 'sell.clear_confirm': 'Kosongkan keranjang?',
     'sell.no_match': 'Barang tidak ditemukan', 'sell.no_products': 'Belum ada barang', 'sell.inactive': 'Barang ini tidak aktif', 'sell.stock_low': 'Stok {name} kurang',
     'sell.barcode_nf': 'Barcode {code} tidak dikenal', 'sell.grosir_on': 'Harga grosir untuk semua barang', 'sell.grosir_off': 'Harga otomatis (grosir mulai jumlah minimum)',
@@ -5069,7 +5203,7 @@ const I18N = {
     'kas.owner_none': 'Pemilik tidak perlu buka kasir.', 'kas.closed': 'Kasir belum dibuka', 'kas.open_since': 'Kasir buka sejak {time}', 'kas.stale': 'Dibuka {date} — belum ditutup!',
     'kas.opening': 'Uang awal', 'kas.cash_in': 'Kas masuk', 'kas.cash_out': 'Kas keluar', 'kas.blind': 'Jumlah uang seharusnya baru terlihat setelah tutup kasir (hitung buta).',
     'kas.pending': '{n} catatan kas masih tertunda (offline)', 'kas.btn_in': 'Kas masuk', 'kas.btn_out': 'Kas keluar', 'kas.btn_exp': 'Pengeluaran', 'kas.btn_close': 'Tutup kasir',
-    'kas.moves': 'Catatan kas', 'kas.in_ph': 'mis. tambah uang kecil', 'kas.out_ph': 'mis. beli galon', 'kas.sync_first': 'Kirim dulu {n} data tertunda (perlu online)',
+    'kas.moves': 'Catatan kas', 'kas.pending_one': 'menunggu terkirim', 'kas.in_ph': 'mis. tambah uang kecil', 'kas.out_ph': 'mis. beli galon', 'kas.sync_first': 'Kirim dulu {n} data tertunda (perlu online)',
     'kas.blind_close': 'Hitung semua uang di laci, lalu isi. Selisih terlihat setelah kasir ditutup.', 'kas.counted': 'Uang di laci (hasil hitung)', 'kas.need_online': 'Tutup kasir perlu koneksi internet',
     'kas.denom_title': 'Hitung per lembar / koin', 'kas.denom_hint': 'Isi berapa lembar tiap pecahan — total dihitung otomatis. (Atau ketik total langsung di bawah.)',
     'kas.report': 'Laporan tutup kasir', 'kas.t_open': 'Buka', 'kas.t_close': 'Tutup', 'kas.n_sales': 'Transaksi', 'kas.sales_total': 'Penjualan', 'kas.cash_sales': 'Penjualan tunai',
@@ -5131,7 +5265,7 @@ const I18N = {
     'gate.title': 'فتح الصندوق', 'gate.hint': 'عُدّ النقد الابتدائي في الدرج قبل البيع', 'gate.opening': 'النقد الابتدائي في الدرج', 'gate.open': 'فتح الصندوق',
     'gate.already': 'الصندوق مفتوح بالفعل', 'gate.opened': 'فُتح الصندوق بمبلغ {amount}', 'gate.need_online': 'فتح الصندوق يحتاج اتصالًا بالإنترنت',
     'sell.search_ph': 'ابحث بالاسم / امسح الباركود', 'sell.camera': 'مسح بالكاميرا', 'sell.camera_hint': 'وجّه الكاميرا إلى الباركود', 'sell.camera_fail': 'تعذّر فتح الكاميرا', 'scan.denied': 'تم رفض إذن الكاميرا. اضغط رمز القفل 🔒 بجانب العنوان (أو ⋮ ← إعدادات الموقع) ← الكاميرا ← سماح، ثم أعد المحاولة.', 'scan.none': 'لا توجد كاميرا في هذا الجهاز — استعمل قارئ الباركود أو اكتب الرقم في خانة البحث.', 'scan.busy': 'الكاميرا مستعملة في تطبيق آخر — أغلقه ثم أعد المحاولة.',
-    'sell.products': 'الأصناف', 'sell.cart': 'السلة', 'sell.pay': 'ادفع', 'sell.n_lines': '{n} أصناف', 'sell.walkin': 'زبون عام',
+    'sell.products': 'الأصناف', 'sell.cart': 'السلة', 'sell.pay': 'التالي ›', 'sell.n_lines': '{n} أصناف', 'sell.walkin': 'زبون عام',
     'sell.cart_empty': 'السلة فارغة', 'sell.cart_empty_hint': 'امسح الباركود أو اضغط على صنف', 'sell.clear': 'إفراغ', 'sell.clear_confirm': 'إفراغ السلة؟',
     'sell.no_match': 'لا يوجد صنف مطابق', 'sell.no_products': 'لا توجد أصناف', 'sell.inactive': 'هذا الصنف غير نشط', 'sell.stock_low': 'مخزون {name} غير كافٍ',
     'sell.barcode_nf': 'الباركود {code} غير معروف', 'sell.grosir_on': 'سعر الجملة لكل الأصناف', 'sell.grosir_off': 'سعر تلقائي (الجملة من الحد الأدنى)',
@@ -5191,7 +5325,7 @@ const I18N = {
     'kas.owner_none': 'المالك لا يحتاج فتح الصندوق.', 'kas.closed': 'الصندوق غير مفتوح', 'kas.open_since': 'الصندوق مفتوح منذ {time}', 'kas.stale': 'فُتح {date} — لم يُغلق!',
     'kas.opening': 'النقد الابتدائي', 'kas.cash_in': 'إدخال نقد', 'kas.cash_out': 'إخراج نقد', 'kas.blind': 'المبلغ المفترض يظهر بعد إغلاق الصندوق فقط (عدّ أعمى).',
     'kas.pending': '{n} قيود نقدية معلّقة', 'kas.btn_in': 'إدخال نقد', 'kas.btn_out': 'إخراج نقد', 'kas.btn_exp': 'مصروف', 'kas.btn_close': 'إغلاق الصندوق',
-    'kas.moves': 'قيود الصندوق', 'kas.in_ph': 'مثل: فكّة إضافية', 'kas.out_ph': 'مثل: شراء ماء', 'kas.sync_first': 'أرسل أولًا {n} بيانات معلّقة (يلزم اتصال)',
+    'kas.moves': 'قيود الصندوق', 'kas.pending_one': 'بانتظار الإرسال', 'kas.in_ph': 'مثل: فكّة إضافية', 'kas.out_ph': 'مثل: شراء ماء', 'kas.sync_first': 'أرسل أولًا {n} بيانات معلّقة (يلزم اتصال)',
     'kas.blind_close': 'عُدّ كل النقد في الدرج ثم أدخله. يظهر الفرق بعد الإغلاق.', 'kas.counted': 'النقد في الدرج (المعدود)', 'kas.need_online': 'إغلاق الصندوق يحتاج اتصالًا',
     'kas.denom_title': 'العدّ حسب الفئة', 'kas.denom_hint': 'أدخل عدد الأوراق لكل فئة — يُحسب المجموع تلقائيًا. (أو اكتب المجموع مباشرة بالأسفل.)',
     'kas.report': 'تقرير إغلاق الصندوق', 'kas.t_open': 'فتح', 'kas.t_close': 'إغلاق', 'kas.n_sales': 'العمليات', 'kas.sales_total': 'المبيعات', 'kas.cash_sales': 'مبيعات نقدية',
@@ -5992,6 +6126,38 @@ Object.assign(I18N.ar, {
   'dp.res': 'نقدًا من الدرج {amount} — {why}', 'dp.res_pay': 'سُجّل دفعةً للمورد', 'dp.res_pay_full': 'سُجّل دفعةً للمورد — الفاتورة مدفوعة بالكامل', 'dp.res_exp': 'سُجّل مصروفًا للكاشير ({cat})',
   'dp.badge': 'نقدًا من الدرج {amount}', 'dp.badge_nohide': 'نقدًا من الدرج'
 });
+/* v81 (staff 2026-12-08): the payment window is step 2 (the way of paying is tapped, never assumed), a special price per line,
+   an extra cost (ongkir) with its note. */
+Object.assign(I18N.id, {
+  'pay.back': 'Kembali ke barang', 'pay.step1': 'Pilih barang', 'pay.step2': 'Pembayaran',
+  'pay.pick_method': 'Pilih cara bayar dulu',
+  'lp.title': 'Harga khusus', 'lp.badge': 'Harga khusus', 'lp.system': 'Harga sistem', 'lp.price': 'Harga khusus per satuan', 'lp.line_total': 'Total baris',
+  'lp.reset': 'Pakai harga sistem', 'lp.below': '{n} di bawah harga sistem (dihitung sebagai diskon).', 'lp.above': 'Di atas harga sistem.',
+  'lp.below_kasir': '{n} di bawah harga sistem — dihitung sebagai diskon; di atas batas diskon perlu persetujuan manajer.',
+  'fee.add': 'Biaya tambahan (ongkir)', 'fee.title': 'Biaya tambahan', 'fee.remove': 'Hapus biaya tambahan', 'fee.k_ongkir': 'Ongkir', 'fee.k_bongkar': 'Bongkar muat',
+  'sell.hidden_n': '{n} produk cocok tetapi disembunyikan dari menu kasir (bisa dijual dengan scan barcode).',
+  'rk.st1': 'Pilih curah', 'rk.st2': 'Pilih kemasan', 'rk.st3': 'Isi jumlah curah', 'rk.st4': 'Mulai kemas', 'rk.st5': 'Manajer konfirmasi hasil',
+  'rk.ask_q': 'Kemasan yang mau dibuat belum ada di daftar?', 'rk.ask_btn': 'Minta manajer mengatur', 'rk.ask_btn_mgr': 'Catat untuk diatur',
+  'rk.ask_title': 'Kemasan belum ada', 'rk.ask_hint': 'Tulis kemasan yang mau dibuat. Manajer dan pemilik langsung diberi tahu; manajer mengaturnya (curah, isi, bahan kemasan dan harganya) di aplikasi pemilik → Kemas ulang → Atur kemasan. Setelah itu kemasan muncul di daftar dan bisa dicatat di sini.',
+  'rk.ask_pack': 'Nama kemasan yang dibuat', 'rk.ask_pack_ph': 'mis. Kurma Ajwa 1 kg toples', 'rk.ask_size': 'Isi 1 kemasan', 'rk.ask_size_ph': 'mis. 1 kg',
+  'rk.ask_mats': 'Bahan kemasan (dan jumlahnya)', 'rk.ask_mats_ph': 'mis. toples 1, stiker 1', 'rk.ask_send': 'Kirim ke manajer', 'rk.ask_sent': 'Terkirim ke manajer dan pemilik.',
+  'fee.k_lainnya': 'Biaya lain', 'fee.note': 'Keterangan', 'fee.note_ph': 'mis. ke Condet, 2 dus', 'fee.too_big': 'Biaya tambahan terlalu besar'
+});
+Object.assign(I18N.ar, {
+  'pay.back': 'رجوع إلى الأصناف', 'pay.step1': 'اختيار الأصناف', 'pay.step2': 'الدفع',
+  'pay.pick_method': 'اختر طريقة الدفع أولاً',
+  'lp.title': 'سعر خاص', 'lp.badge': 'سعر خاص', 'lp.system': 'سعر النظام', 'lp.price': 'السعر الخاص للوحدة', 'lp.line_total': 'إجمالي السطر',
+  'lp.reset': 'استخدم سعر النظام', 'lp.below': 'أقل من سعر النظام بـ {n} (يُحسب خصمًا).', 'lp.above': 'أعلى من سعر النظام.',
+  'lp.below_kasir': 'أقل من سعر النظام بـ {n} — يُحسب خصمًا؛ فوق حد الخصم يحتاج موافقة المدير.',
+  'fee.add': 'تكلفة إضافية (توصيل)', 'fee.title': 'تكلفة إضافية', 'fee.remove': 'حذف التكلفة الإضافية', 'fee.k_ongkir': 'توصيل', 'fee.k_bongkar': 'تحميل وتنزيل',
+  'sell.hidden_n': '{n} منتجات مطابقة لكنها مخفية من قائمة الكاشير (تُباع بمسح الباركود).',
+  'rk.st1': 'اختر السائب', 'rk.st2': 'اختر العبوة', 'rk.st3': 'اكتب كمية السائب', 'rk.st4': 'ابدأ التعبئة', 'rk.st5': 'المدير يؤكد الناتج',
+  'rk.ask_q': 'العبوة التي تريد صنعها غير موجودة في القائمة؟', 'rk.ask_btn': 'اطلب من المدير ضبطها', 'rk.ask_btn_mgr': 'سجّلها لضبطها لاحقًا',
+  'rk.ask_title': 'عبوة غير موجودة', 'rk.ask_hint': 'اكتب العبوة التي تريد صنعها. يصل إشعار فوري إلى المدير والمالك؛ ويضبطها المدير (السائب، المحتوى، مواد التغليف وأسعارها) في تطبيق الإدارة ← إعادة التعبئة ← ضبط العبوة. بعدها تظهر العبوة في القائمة ويمكن تسجيلها هنا.',
+  'rk.ask_pack': 'اسم العبوة المصنوعة', 'rk.ask_pack_ph': 'مثال: تمر عجوة 1 كغ علبة', 'rk.ask_size': 'محتوى العبوة الواحدة', 'rk.ask_size_ph': 'مثال: 1 كغ',
+  'rk.ask_mats': 'مواد التغليف (وعددها)', 'rk.ask_mats_ph': 'مثال: علبة 1، ملصق 1', 'rk.ask_send': 'أرسل إلى المدير', 'rk.ask_sent': 'أُرسلت إلى المدير والمالك.',
+  'fee.k_lainnya': 'تكلفة أخرى', 'fee.note': 'ملاحظة', 'fee.note_ph': 'مثل: إلى حي كذا، كرتونان', 'fee.too_big': 'التكلفة الإضافية كبيرة جدًا'
+});
 /* ========== Boot ========== */
 /* ========== Trial links (?demo=1 / ?mock=1) can be closed by the owner ==========
    khair-pos/demo.json {"open": false} (or deleting the file) closes every trial link and wipes the trial data
@@ -6021,6 +6187,7 @@ function showDemoClosed() {
     + '<p dir="rtl" style="margin:0;color:#55607a">انتهت فترة التجربة وتم إغلاق هذا الرابط. شكرًا لكم.</p></div></div>';
 }
 async function init() {
+  try { if (window.KErr) KErr.init({ app: 'kasir', version: APP_VERSION, view: () => S.view, send: d => S.pin_hash ? api('report_error', d) : null }); } catch (e) { } // v81: a sudden fault is shown calmly and reported to the owner
   applyLangAttrs();
   if (MOCK && !(await demoStillOpen())) { showDemoClosed(); return; }
   if ('serviceWorker' in navigator && /^https:|^http:\/\/(localhost|127\.0\.0\.1)/.test(location.href) && !/[?&]nosw\b/.test(location.search)) {

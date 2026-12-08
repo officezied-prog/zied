@@ -73,6 +73,12 @@ test('scan (keyboard wedge) + search, quantity stepper, cash payment with change
   await H.shot(page, 'phone-06-cart');
   await page.click('#btn-pay');
   await expect(page.locator('#pay')).toBeVisible();
+  // v81: step 2 of the sale — nothing is assumed: SELESAI waits until the way of paying is tapped
+  await expect(page.locator('#pay-steps')).toContainText('Pembayaran');
+  await expect(page.locator('#pm-tunai')).toHaveAttribute('aria-checked', 'false');
+  await expect(page.locator('#pay-ok')).toBeDisabled();
+  await expect(page.locator('#pay-result')).toContainText('Pilih cara bayar');
+  await page.click('#pm-tunai');
   await expect(page.locator('#pm-tunai')).toHaveAttribute('aria-checked', 'true');
   await page.fill('#pay-cash', '300000');
   await expect(page.locator('#pay-change')).toHaveText(H.rp(300000 - 251000));

@@ -427,3 +427,24 @@ body.busy::before{content:"";position:fixed;top:0;left:0;right:0;height:3px;z-in
 .kv{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:5px 0;border-bottom:1px dashed var(--line)}
 .kv:last-child{border-bottom:0}
 .li[data-void="1"] .t b,.li[data-void="1"]>.grow{opacity:.75}
+/* v81: special price per line, the extra cost box, the payment window as step 2 */
+.up-btn{border:1px dashed var(--line2);background:transparent;border-radius:8px;padding:3px 7px;font-size:12.5px;font-weight:700;color:var(--muted);cursor:pointer;min-height:30px}
+.up-btn.special{border-style:solid;border-color:#F59E0B;background:#FFFBEB;color:#92400E}
+.pt.khusus{background:#FEF3C7;color:#92400E}
+.badge.amber{background:#FEF3C7;color:#92400E}
+.small.amber{color:#B45309}
+.feebox{margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#F8FAFC}
+.pay-steps{display:flex;gap:8px;align-items:center;justify-content:center;font-size:13px;margin:-4px 0 6px;color:var(--muted)}
+.pay-steps .done{color:var(--ok);font-weight:700}
+.pay-steps b{color:var(--pd)}
+.pay-m-label{display:flex;gap:8px;align-items:center;font-weight:800}
+.seg.need button{border-color:#F59E0B}
+.up-btn::after{content:" \270E"}
+/* v81: the chat bubble never covers the phone cart sheet's buttons (it floats over the pay button otherwise) */
+@media (max-width:760px){body:has(#cart.open) .kchat-fab{display:none!important}}
+
+/* v81 repack: the steps of a repack, in order */
+.rk-steps{display:flex;flex-wrap:wrap;gap:4px 6px;margin:0 0 10px;padding:0;list-style:none;counter-reset:rk;font-size:12.5px;font-weight:700}
+.rk-steps li{counter-increment:rk;background:var(--surface-2,#f1f5f9);border-radius:999px;padding:3px 9px 3px 4px;display:flex;align-items:center;gap:5px}
+.rk-steps li::before{content:counter(rk);display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;background:var(--primary,#059669);color:#fff;font-size:11px}
+.rk-ask .btn{margin-inline-start:4px}

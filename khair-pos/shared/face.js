@@ -4,7 +4,7 @@
    the server only compares the numbers. Tests replace the engine with window.KFACE_STUB = { descriptor: [...] | null }. */
 (function (root) {
   var base = '';
-  var state = { loading: null };
+  var state = { loading: null, warm: null };
   function scriptBase() {
     var s = document.querySelector('script[src*="shared/face.js"]');
     return s ? s.src.replace(/shared\/face\.js.*$/, '') : '';
@@ -70,14 +70,31 @@
     try { g.drawImage(video, Math.max(0, cx - side / 2), Math.max(0, cy - side / 2), side, side, 0, 0, 96, 96); } catch (e) { }
     return c.toDataURL('image/jpeg', 0.7);
   }
-  /** One reading of the face in front of the camera: { descriptor: number[128], thumb, score } or null (no single clear face). */
-  function read(video) {
+  /** v81 (staff 2026-12-08: «Camera for absensi … takes too long to recognize faces»): the three networks are run once on a blank
+   *  picture right after loading, so the phone prepares its graphics programs (≈1–3 s the first time) while the worker is still
+   *  finding his name, not after he has tapped it. Never fails: a refused warm-up only means the first reading does the work. */
+  function warm() {
+    if (root.KFACE_STUB) return Promise.resolve(true);
+    if (state.warm) return state.warm;
+    state.warm = load().then(function () {
+      var fa = root.faceapi, c = document.createElement('canvas'); c.width = 160; c.height = 160;
+      var g = c.getContext('2d'); g.fillStyle = '#888'; g.fillRect(0, 0, 160, 160);
+      return fa.detectAllFaces(c, new fa.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 }))
+        .then(function () { return fa.nets.faceLandmark68TinyNet.detectLandmarks(c); })
+        .then(function () { return fa.nets.faceRecognitionNet.computeFaceDescriptor(c); });
+    }).then(function () { return true; }, function () { state.warm = null; return false; });
+    return state.warm;
+  }
+  /** One reading of the face in front of the camera: { descriptor: number[128], thumb, score } or null (no single clear face).
+   *  v81: the check-in reads at 224 (about twice as fast as 320 for a face this close: it must fill ≥ 18 % of the picture anyway);
+   *  the enrolment keeps 320 (opts.size). */
+  function read(video, opts) {
     if (root.KFACE_STUB) {
       var d = typeof root.KFACE_STUB.descriptor === 'function' ? root.KFACE_STUB.descriptor() : root.KFACE_STUB.descriptor;
       return Promise.resolve(d ? { descriptor: d.slice(), thumb: 'data:image/jpeg;base64,' + 'A'.repeat(200), score: 0.99 } : null);
     }
     var fa = root.faceapi;
-    return fa.detectAllFaces(video, new fa.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.5 })).withFaceLandmarks(true).withFaceDescriptors().then(function (all) {
+    return fa.detectAllFaces(video, new fa.TinyFaceDetectorOptions({ inputSize: (opts && opts.size) || 224, scoreThreshold: 0.5 })).withFaceLandmarks(true).withFaceDescriptors().then(function (all) {
       if (!all || all.length !== 1) return all && all.length > 1 ? { many: true } : null;
       var r = all[0], box = r.detection.box;
       if (box.width < (video.videoWidth || 640) * 0.18) return { small: true };
@@ -94,13 +111,13 @@
         return Promise.resolve({ descriptor: avg, thumb: best.thumb });
       }
       if (++tries > n * 6) return Promise.resolve(null);
-      return read(video).then(function (r) {
+      return read(video, { size: 320 }).then(function (r) {
         if (r && r.descriptor) { got.push(r.descriptor); if (!best || r.score > best.score) best = r; }
         if (onStep) onStep(got.length, n, r);
-        return new Promise(function (ok) { setTimeout(ok, root.KFACE_STUB ? 0 : 350); }).then(step);
+        return new Promise(function (ok) { setTimeout(ok, root.KFACE_STUB ? 0 : 150); }).then(step);
       });
     }
     return step();
   }
-  root.KFace = { load: load, startCamera: startCamera, camReason: camReason, stopCamera: stopCamera, read: read, readAverage: readAverage };
+  root.KFace = { load: load, warm: warm, startCamera: startCamera, camReason: camReason, stopCamera: stopCamera, read: read, readAverage: readAverage };
 })(window);

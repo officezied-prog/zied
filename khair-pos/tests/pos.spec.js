@@ -39,7 +39,7 @@ test('barcode scanner: fast typing of a SKU + Enter adds the product and clears 
   await expect(page.locator('.cline')).toHaveCount(1);
   await expect(s).toHaveValue('');
   // scanning the same code again increments qty; keystrokes typed with focus elsewhere are routed to the search box
-  await page.locator('#cart-lines').click();
+  await page.locator('#cart-lines .cline .nm').first().click(); // (v81: the line's middle is now its price button)
   await page.keyboard.type(p.sku, { delay: 5 });
   await page.keyboard.press('Enter');
   await expect(page.locator('.cline input[data-qty]')).toHaveValue('2');

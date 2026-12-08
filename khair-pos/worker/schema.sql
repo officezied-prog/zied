@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS pos_products (
   review TEXT,
   repack_costs TEXT,
   use_for TEXT,
-  repackable INTEGER
+  repackable INTEGER,
+  kasir_hide INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS pos_customers (
@@ -103,7 +104,9 @@ CREATE TABLE IF NOT EXISTS pos_sales (
   bank TEXT,
   transfer_ref TEXT,
   proof_photo_id TEXT,
-  drawer_undone INTEGER
+  drawer_undone INTEGER,
+  extra_fee REAL,
+  extra_fee_note TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pos_sales_sale_date ON pos_sales (sale_date);
 CREATE INDEX IF NOT EXISTS idx_pos_sales_client_id ON pos_sales (client_id);
@@ -151,11 +154,13 @@ CREATE TABLE IF NOT EXISTS pos_payments (
   pay_time TEXT,
   account_id TEXT,
   slip_date TEXT,
-  payee TEXT
+  payee TEXT,
+  client_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pos_payments_pay_date ON pos_payments (pay_date);
 CREATE INDEX IF NOT EXISTS idx_pos_payments_customer_id ON pos_payments (customer_id);
 CREATE INDEX IF NOT EXISTS idx_pos_payments_supplier ON pos_payments (supplier);
+CREATE INDEX IF NOT EXISTS idx_pos_payments_client_id ON pos_payments (client_id);
 
 CREATE TABLE IF NOT EXISTS pos_purchases (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -228,10 +233,12 @@ CREATE TABLE IF NOT EXISTS pos_expenses (
   lines TEXT,
   check_status TEXT,
   request_id TEXT,
-  checked_by TEXT
+  checked_by TEXT,
+  client_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pos_expenses_expense_date ON pos_expenses (expense_date);
 CREATE INDEX IF NOT EXISTS idx_pos_expenses_request_id ON pos_expenses (request_id);
+CREATE INDEX IF NOT EXISTS idx_pos_expenses_client_id ON pos_expenses (client_id);
 
 CREATE TABLE IF NOT EXISTS pos_shifts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

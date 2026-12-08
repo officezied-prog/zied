@@ -10,6 +10,7 @@ async function bigSale(page) {
   await page.locator('.cl input[data-qty]').first().fill('20'); // ≥ exit_photo_min_qty (20)
   await page.locator('.cl input[data-qty]').first().press('Enter');
   await page.click('#btn-pay');
+  await page.click('#pm-tunai');
   await page.click('#pay-ok');
   await expect(page.locator('#rc-modal #receipt')).toBeVisible();
 }
