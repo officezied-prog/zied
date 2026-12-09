@@ -5,7 +5,7 @@ const H = require('./helpers');
 
 test.use(H.PHONE);
 
-test('live % against the limit; over it → "Minta persetujuan diskon" → manager approves (sees the profit, kasir never) → sale saved', async ({ page, context }) => {
+test('live % against the limit; over it → "Minta persetujuan diskon" → manager approves (no profit since v83, kasir never) → sale saved', async ({ page, context }) => {
   await H.login(page);
   await H.addItem(page, 'ajwa'); // Rp 175.000 retail
   await H.pay(page);
@@ -43,7 +43,7 @@ test('live % against the limit; over it → "Minta persetujuan diskon" → manag
   expect(seen.summary).not.toContain('laba');
   expect(db.activity.find(a => a.kind === 'minta_diskon' && a.ref === rid)).toMatchObject({ user: 'Siti', level: 'warn', amount: 10000 });
 
-  // the manager decides on her phone: the card shows the discount and (07 Oct) the profit before / after
+  // the manager decides on her phone: the card shows the discount (no profit since v83)
   const p2 = await H.otherPhone(context);
   await H.login(p2, 'Jihan', '2222');
   await p2.click('#tb-appr');
@@ -52,11 +52,10 @@ test('live % against the limit; over it → "Minta persetujuan diskon" → manag
   await expect(card).toContainText('Diskon 5,7%');
   await expect(card.locator('[data-disc]')).toContainText(H.rp(10000));
   await expect(card).toContainText('Pelanggan lama');
-  const pl = JSON.parse(ap.payload);
-  await expect(card.locator('[data-disc-profit]')).toContainText('Laba harga normal');
-  await expect(card.locator('[data-disc-profit]')).toContainText(H.rp(pl.profit_before));
-  await expect(card.locator('[data-disc-profit]')).toContainText(H.rp(pl.profit_after));
-  await expect(card.locator('[data-disc-profit]')).toContainText('-' + H.rp(pl.profit_before - pl.profit_after));
+  // v83 (owner 2026-12-09): the profit before / after is the owner's alone — the manager decides without it (07 Oct she saw it)
+  await expect(card.locator('[data-disc-profit]')).toHaveCount(0);
+  await expect(card).not.toContainText(/Laba|margin/);
+  await expect(card.locator('[data-under-cost]')).toHaveCount(0); // 5,7 % off still sells above cost
   await H.shot(p2, 'phone-42-discount-card');
   await card.locator('[data-d="approved"]').click();
   await expect(card).toHaveCount(0);
@@ -109,4 +108,19 @@ test('owner / manager give a bigger discount themselves (logged); a rejected req
   await expect(card).toHaveCount(0);
   await expect(p2.locator('#dw-rej')).toContainText('Diskon ditolak Pemilik', { timeout: 15000 });
   await expect(p2.locator('#dw-note')).toContainText('Terlalu besar');
+});
+
+test('v83: a discount that sells under cost — the manager sees only "di bawah harga beli", never the profit', async ({ page }) => {
+  await H.login(page, 'Jihan', '2222');
+  await H.setDb(page, `db.approvals.push({ request_id: 'APR-UC83', client_id: 'uc83', created_at: new Date().toISOString(), cashier: 'Siti', customer_id: 0, customer_name: 'Umum',
+    total: 60000, debt_amount: 115000, summary: 'Diskon 65,7% (Rp 115000): Rp 175000 → Rp 60000 | laba 30% → -104,2% (Rp 52500 → Rp -62500)', status: 'pending', decided_by: '', decided_at: '',
+    note: 'kemasan rusak', kind: 'discount', ref: 'uc83', approver_role: 'manager',
+    payload: JSON.stringify({ list_total: 175000, total: 60000, discount: 115000, pct: 65.7, max_pct: 3, member_pct: 0, reason: 'kemasan rusak', lines: [{ name: 'Kurma Ajwa', qty: 1, unit_price: 175000 }],
+      profit_before: 52500, profit_after: -62500, margin_before: 30, margin_after: -104.2 }) });`);
+  await page.click('#tb-appr');
+  const card = page.locator('.apr-card[data-req="APR-UC83"]');
+  await expect(card).toBeVisible();
+  await expect(card.locator('[data-under-cost]')).toContainText('di bawah harga beli');
+  await expect(card.locator('[data-disc-profit]')).toHaveCount(0);
+  await expect(card).not.toContainText(/Laba|62\.500|52\.500/);
 });

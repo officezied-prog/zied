@@ -180,8 +180,11 @@ function shiftOf(name) { return openShifts.find(function (x) { return str(x.cash
 const myShift = shiftOf(me.name);
 // v71 security: a notice's cost prices and margins ("cost_price 150000→160000", "laba 12% → 8% (Rp … → Rp …)") only for those
 // who may see costs — like approvalOut (a manager saw them in her notices while the same approval hid them).
+// v83 (owner 2026-12-09: «انزع نسبة الربح. لا أريد أن يرى نسبة الربح المدير والمحاسب»): the margin part is the owner's alone, even for
+// those who see costs.
 function noticeOut(o) {
-  if (!costOk()) o.summary = str(o.summary).replace(/cost_price -?\d+→-?\d+/g, 'cost_price (rahasia)').replace(/ ?\| ?laba -?[\d.,]+% → -?[\d.,]+%( \(Rp -?\d+ → Rp -?\d+\))?/g, '');
+  if (!costOk()) o.summary = str(o.summary).replace(/cost_price -?\d+→-?\d+/g, 'cost_price (rahasia)');
+  if (role !== 'owner') o.summary = str(o.summary).replace(/ ?\| ?laba -?[\d.,]+% → -?[\d.,]+%( \(Rp -?\d+ → Rp -?\d+\))?/g, '');
   return o;
 }
 function shiftOut(x) {
@@ -334,10 +337,14 @@ function approvalOut(a) {
     // v36: the cost from the supplier invoice stays with the owner (and whoever the owner lets see costs).
     try { const pl = JSON.parse(a.payload || '{}'); delete pl.cost_price; o.payload = JSON.stringify(pl); } catch (e) { o.payload = ''; }
   }
-  if (!isApprover && a.kind === 'discount') {
+  // v83: a discount's profit and margins are the owner's alone (07 Oct the manager saw them too); the manager who decides it is told
+  // only that it sells under cost (under_cost), the cost itself per costOk().
+  if (role !== 'owner' && a.kind === 'discount') {
     try {
       const pl = JSON.parse(a.payload || '{}');
-      ['profit_before', 'profit_after', 'margin_before', 'margin_after', 'cost'].forEach(function (f) { delete pl[f]; });
+      if (isApprover && pl.profit_after != null) pl.under_cost = money(pl.profit_after) < 0;
+      ['profit_before', 'profit_after', 'margin_before', 'margin_after'].forEach(function (f) { delete pl[f]; });
+      if (!costOk()) delete pl.cost;
       o.payload = JSON.stringify(pl);
     } catch (e) { o.payload = ''; }
     o.summary = str(o.summary).replace(/ \| laba[^|]*/g, '');

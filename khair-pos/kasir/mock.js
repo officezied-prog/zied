@@ -677,8 +677,10 @@ const MockServer = (() => {
     if (!a) return a;
     const o = Object.assign({}, a);
     if (role !== 'owner') {
-      if (a.kind === 'discount' && role !== 'manager') { // (07 Oct) owner and manager see the profit; kasir never
-        const pl = parseObj(a.payload); ['profit_before', 'profit_after', 'margin_before', 'margin_after', 'cost'].forEach(f => { delete pl[f]; });
+      if (a.kind === 'discount') { // v83: the profit is the owner's alone (07 Oct the manager saw it too); the manager is told only under_cost
+        const pl = parseObj(a.payload);
+        if (role === 'manager' && pl.profit_after != null) pl.under_cost = Number(pl.profit_after) < 0;
+        ['profit_before', 'profit_after', 'margin_before', 'margin_after', 'cost'].forEach(f => { delete pl[f]; });
         o.payload = JSON.stringify(pl); o.summary = str(o.summary).replace(/ \| laba[^|]*/g, '');
       }
       if (a.kind === 'product_new') { const pl = parseObj(a.payload); delete pl.cost_price; o.payload = JSON.stringify(pl); } // v36: the invoice cost stays with the owner

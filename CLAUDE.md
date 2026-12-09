@@ -206,6 +206,14 @@ for the manager — profit stays the owner's. A database in use before v81 that 
 last POS self-migration (only where pos_meta `schema:pos` ≥ 61, so a new / test database is untouched); the owner's later "off"
 (Pengaturan → "Akuntan & manajer boleh melihat harga beli") stays. Supplier returns' prices now follow `costOk()` (the manager too);
 the photo list reads a missing row as the default. Khair Kasir still never holds costs. Tests `worker/test/v82.test.js`.
+**v83 — margins and profit are the owner's alone (owner 3.9.2, kasir 1.13.1, server; owner 2026-12-09: «انزع نسبة الربح. لا أريد أن يرى
+نسبة الربح المدير والمحاسب»):** whatever the cost setting, the manager and the accountant keep the purchase price only. Owner app
+`canSeeMargin()` (= `isOwner()`): the product table's margin line, the "Daftar harga modal" margin column + CSV, the product form's
+margin, Keuangan's HPP / laba / margin (`finProfit`; the stock value and equity stay with `finCost` = `canSeeCost`), the discount card's
+profit before / after; a price under cost is flagged without a % ("di bawah harga modal", `[data-under-cost]`). Server: `noticeOut`
+drops "| laba …" for every non-owner (the cost per `costOk()`); `approvalOut` strips a discount's `profit_*` / `margin_*` for every
+non-owner and tells the manager only `under_cost` (07 Oct she saw the profit; Khair Kasir's approval card shows the same note). Sales'
+`profit` / `line_profit`, `profit_loss` and the year report were already the owner's. Tests `worker/test/v83.test.js`.
 **History cleaned (2026-10-23; owner chose «ب»: the repo stays public and free):** every branch and the `android` tag were rewritten once
 (git-filter-repo `--sensitive-data-removal`): the owner's full name, the owner's and the manager's personal WhatsApp numbers, the bank
 account, the old notes' store-key hints, the cold stores' agreed rates and a supplier's name are gone from every old version; the owner's

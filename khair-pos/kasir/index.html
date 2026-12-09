@@ -118,7 +118,7 @@ CONFIG.ATT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
 // Field-sales backend (separate n8n workflow): the cashier reads field reps' orders read-only (cashier_orders).
 CONFIG.FIELD_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field';
-const APP_VERSION = 'kasir-1.13.0';
+const APP_VERSION = 'kasir-1.13.1';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -4826,10 +4826,10 @@ function aprBodyHTML(a) {
   const head = (title, badge) => `<div class="row wrap"><b class="grow" style="font-size:17px">${esc(title)}</b><span class="badge ${badge}">${esc(a.request_id)}</span></div><div class="small muted">${esc(t('rc.cashier'))}: <b>${esc(a.cashier)}</b> · ${esc(fmtDateTime(a.created_at))}</div>`;
   if (kind === 'opname') { const ls = (pl.lines || []).filter(l => num(l.diff)); return head(t('sc.apr_title', { n: (pl.lines || []).length, d: ls.length }), '') + `<table class="tbl" style="margin:8px 0" data-opname-lines><thead><tr><th></th><th class="r">${esc(t('sc.system'))}</th><th class="r">${esc(t('sc.qty'))}</th><th class="r">${esc(t('sc.diff'))}</th></tr></thead><tbody>${ls.map(l => `<tr><td>${esc(l.name)}</td><td class="r num">${fmtQty(l.system)}</td><td class="r num">${fmtQty(l.counted)}</td><td class="r num"><b>${num(l.diff) > 0 ? '+' : ''}${fmtQty(l.diff)}</b></td></tr>`).join('')}</tbody></table><div class="small muted" style="margin-bottom:8px">${esc(t('sc.apr_hint'))}</div>`; }
   if (kind === 'discount') {
-    // profit / margin only when the server sends them (owner and manager since 07 Oct; a kasir never gets them)
+    // profit / margin only when the server sends them (the owner alone since v83; a kasir never gets them); the manager is told only that it sells under cost
     const pf = pl.profit_before != null && pl.profit_after != null ? `<div class="apr-sum" data-disc-profit><div><div class="k">${esc(t('disc.profit_before'))}</div><div class="v num">${fmtRp(pl.profit_before)}${pl.margin_before != null ? ` <span class="small muted">(${esc(fmtPct1(pl.margin_before))})</span>` : ''}</div></div>
       <div><div class="k">${esc(t('disc.profit_after'))}</div><div class="v num ${num(pl.profit_after) < 0 ? 'red' : ''}">${fmtRp(pl.profit_after)}${pl.margin_after != null ? ` <span class="small muted">(${esc(fmtPct1(pl.margin_after))})</span>` : ''}</div></div>
-      <div><div class="k">${esc(t('disc.profit_less'))}</div><div class="v num red">-${fmtRp(num(pl.profit_before) - num(pl.profit_after))}</div></div></div>` : '';
+      <div><div class="k">${esc(t('disc.profit_less'))}</div><div class="v num red">-${fmtRp(num(pl.profit_before) - num(pl.profit_after))}</div></div></div>` : pl.under_cost === true ? `<div class="notice red small" data-under-cost>${esc(t('disc.under_cost'))}</div>` : '';
     const lines = (Array.isArray(pl.lines) ? pl.lines : []).map(l => `<tr><td>${esc(l.name)}</td><td class="r num">${fmtQty(l.qty)}</td><td class="r num">${fmtRp(l.unit_price)}</td></tr>`).join('');
     return head(t('apr.kind_disc', { pct: fmtPct1(pl.pct), name: a.customer_name || t('sell.walkin') }), 'warn') + `<div class="apr-sum" data-disc><div><div class="k">${esc(t('disc.list_total'))}</div><div class="v num">${fmtRp(pl.list_total)}</div></div>
       <div><div class="k">${esc(t('disc.amount'))}</div><div class="v num red">-${fmtRp(pl.discount != null ? pl.discount : a.debt_amount)}</div></div><div><div class="k">${esc(t('total'))}</div><div class="v num">${fmtRp(pl.total != null ? pl.total : a.total)}</div></div></div>
@@ -5775,6 +5775,7 @@ Object.assign(I18N.id, {
   'kas.mgr_none': 'Anda bisa menjual tanpa laci kas. Jika hari ini Anda juga menjadi kasir, buka laci kas Anda sendiri.', 'kas.mgr_hint': 'Penjualan tunai masuk ke laci Anda; tutup kas seperti kasir. Modal awal disetujui pemilik.',
   'kas.apr_pending_owner': 'Modal awal menunggu persetujuan pemilik',
   'disc.profit_before': 'Laba harga normal', 'disc.profit_after': 'Laba setelah diskon', 'disc.profit_less': 'Laba berkurang',
+  'disc.under_cost': 'Dengan diskon ini barang dijual di bawah harga beli (rugi).',
   'apr.kind_agree': 'Kesepakatan batas retur', 'agree.k_return_owner_min_value': 'Retur senilai ini atau lebih perlu persetujuan pemilik',
   'agree.k_return_owner_min_qty': 'Retur sebanyak ini atau lebih perlu persetujuan pemilik (0 = tidak dipakai)', 'agree.now': 'Sekarang', 'agree.new': 'Usulan',
   'agree.items': 'barang', 'agree.by': 'Diusulkan oleh {name}', 'agree.hint': 'Berlaku setelah dikonfirmasi pihak lain (pemilik ↔ manajer). Tercatat di riwayat kesepakatan.',
@@ -5788,6 +5789,7 @@ Object.assign(I18N.ar, {
   'kas.mgr_none': 'يمكنك البيع بدون درج نقدي. إذا كنتِ أمينة الصندوق اليوم أيضًا فافتحي درجك الخاص.', 'kas.mgr_hint': 'المبيعات النقدية تدخل درجك؛ أغلقيه مثل أمين الصندوق. يوافق المالك على رصيد البداية.',
   'kas.apr_pending_owner': 'رصيد البداية بانتظار موافقة المالك',
   'disc.profit_before': 'الربح بالسعر العادي', 'disc.profit_after': 'الربح بعد الخصم', 'disc.profit_less': 'نقص الربح',
+  'disc.under_cost': 'بهذا الخصم تُباع البضاعة بأقل من سعر الشراء (خسارة).',
   'apr.kind_agree': 'اتفاق على حد المرتجع', 'agree.k_return_owner_min_value': 'المرتجع بهذه القيمة أو أكثر يحتاج موافقة المالك',
   'agree.k_return_owner_min_qty': 'المرتجع بهذه الكمية أو أكثر يحتاج موافقة المالك (0 = غير مستخدم)', 'agree.now': 'الحالي', 'agree.new': 'المقترح',
   'agree.items': 'صنف', 'agree.by': 'اقترحه {name}', 'agree.hint': 'يسري بعد تأكيد الطرف الآخر (المالك ↔ المدير). يُسجَّل في سجل الاتفاقات.',

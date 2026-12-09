@@ -1,5 +1,6 @@
 // v16 Discount limit: a kasir above max_discount_pct asks request_discount; the owner's card shows profit before/after,
-// the manager's card also shows profit (owner decision 07 Oct), the kasir never; the approved request lets the sale through once (status used).
+// v83 (owner 2026-12-09): the profit is the owner's alone — the manager's card shows none (07 Oct it did), only "under cost" when it sells
+// at a loss; the kasir never; the approved request lets the sale through once (status used).
 const { test, expect } = require('@playwright/test');
 const path = require('path');
 const { SHOTS, jktToday, login, getDb, nav, asUser, productByName, switchUser } = require('./helpers');
@@ -11,7 +12,7 @@ function discSale(p, qty, discount) {
   return { client_id: 'ds-' + Math.random().toString(36).slice(2), sale_date: jktToday(), items: [{ product_id: p.id, qty, unit_price: p.retail_price, price_type: 'eceran' }], discount, payment_method: 'tunai', paid_amount: sub - discount };
 }
 
-test('kasir above the limit → request_discount; owner and manager see profit before/after; manager approves; sale goes through once', async ({ page }) => {
+test('kasir above the limit → request_discount; the owner sees profit before/after, the manager none; manager approves; sale goes through once', async ({ page }) => {
   await login(page, 'Pemilik', '1234', '', { stay: true });
   let db = await getDb(page);
   const p = productByName(db, /Kurma Sukkari/);
@@ -44,14 +45,17 @@ test('kasir above the limit → request_discount; owner and manager see profit b
   await switchUser(page, 'Jihan', '2222');
   await expect(page.locator('#app')).toBeVisible();
   const ca = await asUser(page, 'Jihan', '2222', 'check_approval', { request_id: rq.request_id });
-  expect(JSON.parse(ca.approval.payload).profit_after).toBe(after - cost);
-  expect(ca.approval.summary).toContain('laba');
+  const mpl = JSON.parse(ca.approval.payload);
+  expect(mpl.profit_after).toBeUndefined(); expect(mpl.profit_before).toBeUndefined(); expect(mpl.margin_after).toBeUndefined();
+  expect(mpl.under_cost).toBe(after - cost < 0);
+  expect(ca.approval.summary).not.toContain('laba');
   await nav(page, 'approvals');
   const mcard = page.locator('.apr-card[data-kind="discount"]');
   await expect(mcard.locator('[data-v="list"]')).toHaveText(rp(list));
-  // owner decision 07 Oct: the manager also sees profit before / after (only kasir never)
-  await expect(mcard.locator('[data-v="profit-before"]')).toHaveText(rp(list - cost));
-  await expect(mcard.locator('[data-v="profit-after"]')).toHaveText(rp(after - cost));
+  // v83: no profit / margin for the manager (07 Oct she saw them); 10 % off still sells above cost → no "under cost" note
+  await expect(mcard.locator('[data-profit]')).toHaveCount(0);
+  await expect(mcard).not.toContainText(/Laba|margin/);
+  await expect(mcard.locator('[data-under-cost]')).toHaveCount(after - cost < 0 ? 1 : 0);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: path.join(SHOTS, 'phone-approvals-discount-manager.png') });
   await mcard.locator('[data-note]').fill('Boleh, pelanggan tetap');
@@ -70,4 +74,28 @@ test('kasir above the limit → request_discount; owner and manager see profit b
   // owner / manager may give more without a request (noted on the sale)
   const own = await asUser(page, 'Pemilik', '1234', 'save_sale', discSale(p, 1, Math.round(p.retail_price * 0.2)));
   expect(own.sale.notes).toContain('disetujui Pemilik');
+});
+
+test('v83: a discount that sells under cost — the manager is told so (no amounts), the owner sees the loss', async ({ page }) => {
+  await login(page, 'Pemilik', '1234', '', { stay: true });
+  const db = await getDb(page);
+  const p = productByName(db, /Kurma Sukkari/);
+  await asUser(page, 'Siti', '1111', 'open_shift', { opening_cash: 500000 });
+  const list = 2 * p.retail_price, cost = 2 * p.cost_price;
+  const sale = discSale(p, 2, list - cost + 10000); // 10.000 under cost
+  const rq = await asUser(page, 'Siti', '1111', 'request_discount', Object.assign({ reason: 'Barang hampir kedaluwarsa' }, sale));
+  expect(rq.ok).toBe(true);
+  expect(JSON.parse(rq.approval.payload).under_cost).toBeUndefined(); // the kasir is not told
+  const ca = await asUser(page, 'Jihan', '2222', 'check_approval', { request_id: rq.request_id });
+  const mpl = JSON.parse(ca.approval.payload);
+  expect(mpl).toMatchObject({ under_cost: true }); expect(mpl.profit_after).toBeUndefined();
+  await page.evaluate(() => pollApprovals());
+  await nav(page, 'approvals');
+  await expect(page.locator('.apr-card[data-kind="discount"] [data-v="profit-after"]')).toHaveText(rp(-10000));
+  await switchUser(page, 'Jihan', '2222');
+  await nav(page, 'approvals');
+  const mcard = page.locator('.apr-card[data-kind="discount"]');
+  await expect(mcard.locator('[data-under-cost]')).toContainText('di bawah harga modal');
+  await expect(mcard.locator('[data-profit]')).toHaveCount(0);
+  await expect(mcard).not.toContainText(/Laba|margin/);
 });

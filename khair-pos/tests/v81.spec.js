@@ -36,6 +36,23 @@ test('"Daftar harga modal": cost, last goods-in price and margin; a product with
   await H.switchUser(page, 'Jihan', '2222');
   await H.nav(page, 'products');
   await expect(page.locator('#hm-open')).toBeVisible();
+  // v83 (owner 2026-12-09: «انزع نسبة الربح»): the cost and the last goods-in price, never the margin — a product sold under cost is flagged
+  const lpP = db0.products.find(x => x.id === lp.product_id), under = lpP.retail_price + 5000;
+  await H.editDb(page, `const p = db.products.find(x => x.id === arg.id); p.cost_price = arg.c;`, { id: lp.product_id, c: under });
+  await page.evaluate(() => refreshData(true));
+  await page.fill('#pr-q', lpP.name).catch(() => {});
+  const prow = page.locator(`#prod-table tr[data-pid="${lp.product_id}"]`);
+  await expect(prow.locator('[data-under-cost]')).toBeVisible();
+  await expect(page.locator('#prod-table')).not.toContainText(/\d%/);
+  await page.click('#hm-open');
+  await expect(page.locator('#hm-table')).toBeVisible();
+  await expect(page.locator('#hm-table thead th')).toHaveCount(4);
+  await expect(page.locator('#hm-table [data-c="margin"]')).toHaveCount(0);
+  const hrow = page.locator(`#hm-table tr[data-pid="${lp.product_id}"]`);
+  await expect(hrow.locator('[data-c="cost"]')).toContainText(H.rp(under));
+  await expect(hrow.locator('[data-under-cost]')).toContainText('di bawah harga modal');
+  await expect(page.locator('#hm-table')).not.toContainText('%');
+  await H.closeModals(page);
   // … and none once the owner keeps costs to himself
   await H.editDb(page, 'db.settings.akuntan_sees_cost = false;');
   await page.reload();

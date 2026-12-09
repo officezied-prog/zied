@@ -50,18 +50,18 @@ const MockServer = (() => {
   function stripPayload(str) {
     try { const pl = JSON.parse(str); if (pl && pl.changes && pl.changes.cost_price) { pl.changes.cost_price = { from: null, to: null }; } return JSON.stringify(pl); } catch (e) { return str; }
   }
-  let stripRole = ''; // owner decisions 07 Oct: the manager also sees the profit on discount requests
+  let stripRole = ''; // v83: a discount's profit is the owner's alone (07 Oct the manager saw it too); she is told only that it sells under cost
   function stripProfit(o) {
     // cost prices stay, profit never — but approval payloads (prices / fix / retur values) are still owner-only, as in strip().
     if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.payload === 'string' && o.kind === 'price') o = Object.assign({}, o, { payload: stripPayload(o.payload) });
-    if (o && typeof o === 'object' && !Array.isArray(o) && o.request_id && (o.kind === 'purchase_fix' || (o.kind === 'discount' && stripRole !== 'manager') || o.kind === 'retur')) o = aprOut(o);
+    if (o && typeof o === 'object' && !Array.isArray(o) && o.request_id && (o.kind === 'purchase_fix' || o.kind === 'discount' || o.kind === 'retur')) o = aprOut(o);
     if (Array.isArray(o)) return o.map(stripProfit);
     if (o && typeof o === 'object') { const r = {}; for (const k in o) if (k !== 'profit' && k !== 'line_profit') r[k] = stripProfit(o[k]); return r; }
     return o;
   }
   function strip(o) {
     if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.payload === 'string' && o.kind === 'price') o = Object.assign({}, o, { payload: stripPayload(o.payload) });
-    if (o && typeof o === 'object' && !Array.isArray(o) && o.request_id && (o.kind === 'purchase_fix' || (o.kind === 'discount' && stripRole !== 'manager') || o.kind === 'retur' || o.kind === 'product_new')) o = aprOut(o);
+    if (o && typeof o === 'object' && !Array.isArray(o) && o.request_id && (o.kind === 'purchase_fix' || o.kind === 'discount' || o.kind === 'retur' || o.kind === 'product_new')) o = aprOut(o);
     if (Array.isArray(o)) return o.map(strip);
     if (o && typeof o === 'object') { const r = {}; for (const k in o) if (!COST_KEYS.includes(k)) r[k] = strip(o[k]); return r; }
     return o;
@@ -439,7 +439,7 @@ const MockServer = (() => {
     }
     if (a.kind === 'discount') {
       const o = Object.assign({}, a);
-      try { const pl = JSON.parse(a.payload || '{}'); ['profit_before', 'profit_after', 'margin_before', 'margin_after', 'cost'].forEach(k => delete pl[k]); o.payload = JSON.stringify(pl); } catch (e) { o.payload = ''; }
+      try { const pl = JSON.parse(a.payload || '{}'); if (stripRole === 'manager' && pl.profit_after != null) pl.under_cost = num(pl.profit_after) < 0; ['profit_before', 'profit_after', 'margin_before', 'margin_after', 'cost'].forEach(k => delete pl[k]); o.payload = JSON.stringify(pl); } catch (e) { o.payload = ''; }
       o.summary = strv(o.summary).replace(/ \| laba[^|]*/g, '');
       return o;
     }
@@ -1304,7 +1304,8 @@ const MockServer = (() => {
         shift: blind(shiftSummary(db, openShiftOf(db, u.name)), u.role), open_shifts: ['owner', 'manager'].includes(u.role) ? db.shifts.filter(x => x.status === 'open').map(x => shiftSummary(db, x)) : [],
         activity_recent: owner ? db.activity.filter(a => a.act_date >= addDays(jktDate(), -7) && a.act_date <= jktDate()).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 100) : [],
         // v38 (owner 2026-10-12: "For any notice come to me make for me I can reply"): the role-addressed notices, as the server returns them
-        notifications: ['owner', 'manager', 'akuntan'].includes(u.role) ? db.activity.filter(a => a.act_date >= addDays(jktDate(), -7) && ((a.kind === 'notifikasi' && String(a.ref || '').split(',').includes(u.role)) || (owner && a.kind === 'ubah_faktur' && String(a.user).toLowerCase() !== String(u.name).toLowerCase()))).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 40) : [] };
+        notifications: ['owner', 'manager', 'akuntan'].includes(u.role) ? db.activity.filter(a => a.act_date >= addDays(jktDate(), -7) && ((a.kind === 'notifikasi' && String(a.ref || '').split(',').includes(u.role)) || (owner && a.kind === 'ubah_faktur' && String(a.user).toLowerCase() !== String(u.name).toLowerCase()))).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 40)
+          .map(a => owner ? a : Object.assign({}, a, { summary: strv(a.summary).replace(/ ?\| ?laba -?[\d.,]+% → -?[\d.,]+%( \(Rp -?\d+ → Rp -?\d+\))?/g, '') })) : [] }; // v83: margins are the owner's
       case 'device_ping': {
         if (!deviceTouch(db, u, data.device, true)) throw E('INVALID', 'device.id tidak valid');
         return { require_location: db.settings.require_device_location === true, server_time: new Date().toISOString() };

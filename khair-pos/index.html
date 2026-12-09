@@ -161,7 +161,7 @@ CONFIG.PHOTO_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khai
 CONFIG.FIELD_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field';
 CONFIG.ATT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-att';
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
-const APP_VERSION = '3.9.1';
+const APP_VERSION = '3.9.2';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -467,6 +467,9 @@ const custById = id => id == null || id === '' ? null : S.customers.find(c => c.
 const settings = () => Object.assign({}, DEFAULT_SETTINGS, S.settings || {});
 // Purchase / cost price (never profit) is visible to the owner always, and to the manager / accountant when the owner allows it (akuntan_sees_cost).
 const canSeeCost = () => isOwner() || ((isApprover() || isAudit()) && settings().akuntan_sees_cost === true);
+// v83 (owner 2026-12-09: «انزع نسبة الربح. لا أريد أن يرى نسبة الربح المدير والمحاسب»): margins and profit (laba) are the owner's alone,
+// whatever the cost setting — the manager / accountant keep the purchase price only (a sale under cost is still flagged, without a %).
+const canSeeMargin = () => isOwner();
 const surveyQuestions = () => { const q = settings().survey_questions; return Array.isArray(q) ? q.filter(x => String(x).trim()) : DEFAULT_SURVEY; };
 
 /* ========== i18n ========== */
@@ -3988,7 +3991,7 @@ function drawProducts() {
     <tbody>${shown.map(p => `<tr class="${own ? 'click' : ''}" ${own ? `data-act="prod-edit" data-id="${esc(p.id)}"` : ''} data-pid="${esc(p.id)}">
       <td><div class="row" style="align-items:flex-start">${productImg(p) ? `<img class="pthumb" src="${esc(productImg(p))}" alt="">` : (p.image_updated ? '<span class="pthumb"></span>' : '')}<div><b>${esc(p.name)}</b>${p.active === false ? ` <span class="badge gray">${esc(t('inactive'))}</span>` : ''}${p.review ? ` <span class="badge amber" data-new-check title="${esc(t('newp.badge_hint'))}">${esc(t('newp.badge'))}</span>` : ''}<div class="small muted">${esc(p.sku || '—')} · ${esc(p.unit || '')}</div></div></div></td>
       <td class="hide-phone">${esc(p.category || '')}</td>
-      ${canSeeCost() ? `<td class="r num">${fmtRp(p.cost_price)}${p.retail_price ? `<div class="small muted">${fmtPct((p.retail_price - p.cost_price) / p.retail_price * 100)}</div>` : ''}</td>` : ''}
+      ${canSeeCost() ? `<td class="r num">${fmtRp(p.cost_price)}${p.retail_price && canSeeMargin() ? `<div class="small muted">${fmtPct((p.retail_price - p.cost_price) / p.retail_price * 100)}</div>` : p.retail_price && int(p.cost_price) > int(p.retail_price) ? `<div class="small red" data-under-cost>${esc(t('hm.under'))}</div>` : ''}</td>` : ''}
       <td class="r num">${fmtRp(p.retail_price)}</td>
       <td class="r num">${int(p.wholesale_price) ? fmtRp(p.wholesale_price) + `<div class="small muted">≥ ${fmtQty(p.wholesale_min_qty)}</div>` : '—'}</td>
       <td class="r num"><b class="${isLow(p) || prodExpState(p) === 'expired' || prodExpState(p) === 'soon' ? 'red' : ''}">${fmtQty(p.stock)}</b><div class="small muted">min ${fmtQty(p.min_stock)}</div>${prodExpBadge(p)}</td>
@@ -4011,14 +4014,14 @@ function hmRows() {
 }
 function drawCostList() {
   const box = $('#hm-list'); if (!box) return;
-  const rows = hmRows(), zero = S.products.filter(p => p.active !== false && !(int(p.cost_price) > 0)).length;
+  const rows = hmRows(), zero = S.products.filter(p => p.active !== false && !(int(p.cost_price) > 0)).length, own = canSeeMargin(); // v83: the margin column is the owner's
   $('#hm-sum').textContent = t('hm.sum', { n: rows.length, z: zero });
-  box.innerHTML = `${HMC.err ? `<div class="notice red small">${esc(HMC.err)}</div>` : ''}<div class="tbl-wrap"><table class="tbl" id="hm-table"><thead><tr><th>${esc(t('product'))}</th><th class="r">${esc(t('hm.cost'))}</th><th>${esc(t('hm.last'))}</th><th class="r">${esc(t('eceran'))}</th><th class="r">${esc(t('hm.margin'))}</th></tr></thead><tbody>
+  box.innerHTML = `${HMC.err ? `<div class="notice red small">${esc(HMC.err)}</div>` : ''}<div class="tbl-wrap"><table class="tbl" id="hm-table"><thead><tr><th>${esc(t('product'))}</th><th class="r">${esc(t('hm.cost'))}</th><th>${esc(t('hm.last'))}</th><th class="r">${esc(t('eceran'))}</th>${own ? `<th class="r">${esc(t('hm.margin'))}</th>` : ''}</tr></thead><tbody>
     ${rows.slice(0, 600).map(r => `<tr data-pid="${esc(r.p.id)}" class="${r.cost > 0 ? '' : 'hm-zero'}"><td><b>${esc(r.p.name)}</b><div class="small muted">${esc(r.p.sku || '—')} · ${esc(r.p.unit || 'pcs')}</div></td>
       <td class="r num" data-c="cost">${r.cost > 0 ? fmtRp(r.cost) : `<span class="badge red">${esc(t('hm.no_cost'))}</span>`}</td>
       <td class="small" data-c="last">${r.lp ? `<b class="num">${fmtRp(r.lp.cost_price)}</b> · ${esc(fmtDate(r.lp.purchase_date))}<div class="muted">${esc(r.lp.supplier || '—')}</div>` : HMC.last ? `<span class="muted">${esc(t('hm.no_in'))}</span>` : '…'}</td>
-      <td class="r num">${r.sell ? fmtRp(r.sell) : '—'}</td>
-      <td class="r num ${r.margin !== null && r.margin < 0 ? 'red' : ''}" data-c="margin">${r.margin === null ? '—' : fmtPct(r.margin)}</td></tr>`).join('') || `<tr><td colspan="5" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
+      <td class="r num" data-c="sell">${r.sell ? fmtRp(r.sell) : '—'}${!own && r.margin !== null && r.margin < 0 ? `<div class="small red" data-under-cost>${esc(t('hm.under'))}</div>` : ''}</td>
+      ${own ? `<td class="r num ${r.margin !== null && r.margin < 0 ? 'red' : ''}" data-c="margin">${r.margin === null ? '—' : fmtPct(r.margin)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${own ? 5 : 4}" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
 }
 async function openCostList() {
   if (!canSeeCost()) { toast(t('ro.denied'), 'warn'); return; }
@@ -4030,9 +4033,10 @@ async function openCostList() {
   const q = $('#hm-q', el); q.addEventListener('input', debounce(() => { HMC.q = q.value; drawCostList(); }, 120));
   $('#hm-zero', el).onchange = e => { HMC.zero = e.target.checked; drawCostList(); };
   $('#hm-csv', el).onclick = () => {
-    const rows = hmRows(); if (!rows.length) { toast(t('no_data'), 'warn'); return; }
-    gdCsvSave(`harga-modal-${today()}.csv`, [['sku', 'produk', 'satuan', 'harga_modal', 'masuk_terakhir_tanggal', 'masuk_terakhir_pemasok', 'masuk_terakhir_harga', 'harga_eceran', 'margin_persen'].join(';')]
-      .concat(rows.map(r => [csvCell(r.p.sku || ''), csvCell(r.p.name), csvCell(r.p.unit || ''), csvCell(r.cost), csvCell(r.lp ? r.lp.purchase_date : ''), csvCell(r.lp ? r.lp.supplier || '' : ''), csvCell(r.lp ? r.lp.cost_price : ''), csvCell(r.sell), csvCell(r.margin === null ? '' : String(Math.round(r.margin * 10) / 10).replace('.', ','))].join(';'))));
+    const rows = hmRows(), own = canSeeMargin(); if (!rows.length) { toast(t('no_data'), 'warn'); return; }
+    gdCsvSave(`harga-modal-${today()}.csv`, [['sku', 'produk', 'satuan', 'harga_modal', 'masuk_terakhir_tanggal', 'masuk_terakhir_pemasok', 'masuk_terakhir_harga', 'harga_eceran'].concat(own ? ['margin_persen'] : []).join(';')]
+      .concat(rows.map(r => [csvCell(r.p.sku || ''), csvCell(r.p.name), csvCell(r.p.unit || ''), csvCell(r.cost), csvCell(r.lp ? r.lp.purchase_date : ''), csvCell(r.lp ? r.lp.supplier || '' : ''), csvCell(r.lp ? r.lp.cost_price : ''), csvCell(r.sell)]
+        .concat(own ? [csvCell(r.margin === null ? '' : String(Math.round(r.margin * 10) / 10).replace('.', ','))] : []).join(';'))));
   };
   drawCostList();
   try {
@@ -4097,7 +4101,7 @@ function openProductEditor(p, after, opts = {}) {
   const fromInvoice = !!opts.fromInvoice && !p.id;
   const el = openModal({ title: p.id ? t('prod.edit') : (fromInvoice ? t('newp.title') : t('prod.new')), body: (fromInvoice ? `<p class="small muted" style="margin-top:0" id="pf-from-invoice">${esc(t('newp.owner_hint'))}</p>` : '') + productForm(p, fromInvoice), foot: `<button class="btn" data-act="modal-close">${esc(t('cancel'))}</button><button class="btn primary" id="pf-save">${esc(t('save'))}</button>` });
   const val = k => $(`#pf-${k}`, el) ? $(`#pf-${k}`, el).value : '';
-  const margin = () => { const c = moneyVal(val('cost_price')), r = moneyVal(val('retail_price')), w = moneyVal(val('wholesale_price')); $('#pf-margin', el).textContent = r ? `${t('margin')} ${t('eceran')}: ${fmtPct((r - c) / r * 100)}${w ? ` · ${t('grosir')}: ${fmtPct((w - c) / w * 100)}` : ''}` : ''; };
+  const margin = () => { if (!canSeeMargin()) return; const c = moneyVal(val('cost_price')), r = moneyVal(val('retail_price')), w = moneyVal(val('wholesale_price')); $('#pf-margin', el).textContent = r ? `${t('margin')} ${t('eceran')}: ${fmtPct((r - c) / r * 100)}${w ? ` · ${t('grosir')}: ${fmtPct((w - c) / w * 100)}` : ''}` : ''; };
   $$('input', el).forEach(i => i.addEventListener('input', margin)); margin();
   const skuCam = $('#pf-sku-cam', el); if (skuCam) skuCam.onclick = () => cameraScan(code => { const s = $('#pf-sku', el); if (s) { s.value = String(code || '').trim(); s.dispatchEvent(new Event('input', { bubbles: true })); } });
   const expNoneBox = $('#pf-exp_none', el), expDateInp = $('#pf-exp_date', el);
@@ -4788,7 +4792,7 @@ function computeReport(d, from, to) {
   const ok = d.sales.filter(s => s.status !== 'void');
   const inv = new Set(ok.map(s => s.invoice_no));
   const items = d.items.filter(i => inv.has(i.invoice_no));
-  const hasProfit = ok.length ? ok.every(s => s.profit != null) : isOwner();
+  const hasProfit = canSeeMargin() && (ok.length ? ok.every(s => s.profit != null) : true); // v83: profit is the owner's alone
   const omzet = sum(ok, s => int(s.total));
   const laba = sum(ok, s => int(s.profit));
   const count = ok.length;
@@ -8995,7 +8999,7 @@ function dsMethod(x) {
 }
 function dsProductsHTML() {
   const D = dsDay(); if (!D) return '';
-  const own = D.products.some(r => r.hasProfit);
+  const own = canSeeMargin() && D.products.some(r => r.hasProfit); // v83
   return `<div class="panel" style="margin-bottom:14px" id="dr-products"><h3>${ic('box')} ${esc(t('ds.products', { n: fmtNum(D.products.length) }))}</h3>
     ${D.products.length ? `<div class="tbl-wrap" style="border:0;border-radius:0"><table class="tbl"><thead><tr><th>${esc(t('product'))}</th><th class="r">${esc(t('qty'))}</th><th class="r">${esc(t('rep.omzet'))}</th><th class="r">${esc(t('ds.n_inv'))}</th>${own ? `<th class="r">${esc(t('rep.profit'))}</th>` : ''}</tr></thead><tbody>
       ${D.products.map(r => `<tr data-ds-prod="${esc(r.name)}"><td>${esc(r.name)}</td><td class="r num">${fmtQty(r.qty)} ${esc(r.unit)}</td><td class="r num">${fmtRp(r.total)}</td><td class="r num">${fmtNum(r.n)}</td>${own ? `<td class="r num">${fmtRp(r.profit)}</td>` : ''}</tr>`).join('')}
@@ -10264,7 +10268,7 @@ function discountAprHTML(a, pl) {
   const own = isOwner(), list = int(pl.list_total), total = int(pl.total != null ? pl.total : a.total), disc = int(pl.discount != null ? pl.discount : a.debt_amount);
   const pct = num(pl.pct), max = num(pl.max_pct || 3), mpct = num(pl.member_pct);
   const lines = Array.isArray(pl.lines) ? pl.lines : [];
-  const hasProfit = isApprover() && pl.profit_before != null; // owner and manager (owner decision 07 Oct); never kasir
+  const hasProfit = canSeeMargin() && pl.profit_before != null; // v83: the owner only (07 Oct it was the manager too); never kasir
   const pb = int(pl.profit_before), pa = int(pl.profit_after);
   return `<div class="row wrap"><b class="grow" style="font-size:17px">${esc(t('apr.kind_disc', { pct: fmtPct1(pct) }))}</b><span class="badge amber">${esc(a.request_id)}</span></div>
     <div class="small muted">${esc(t('rc.cashier'))}: <b>${esc(a.cashier)}</b> · ${esc(fmtDateTime(a.created_at))} · ${esc(a.customer_name || t('pos.walkin'))}</div>
@@ -10277,7 +10281,7 @@ function discountAprHTML(a, pl) {
       <div class="dp-col"><div class="k">${esc(t('dsc.profit_before'))}</div><div class="v num green" data-v="profit-before">${fmtRp(pb)}</div><div class="small green" data-v="margin-before">${esc(t('dsc.margin', { pct: fmtPct1(num(pl.margin_before)) }))}</div></div>
       <div class="dp-arrow" aria-hidden="true">→</div>
       <div class="dp-col"><div class="k">${esc(t('dsc.profit_after'))}</div><div class="v num ${pa < 0 ? 'red' : pa < pb ? 'amber' : 'green'}" data-v="profit-after">${fmtRp(pa)}</div><div class="small ${pa < 0 ? 'red' : 'amber'}" data-v="margin-after">${esc(t('dsc.margin', { pct: fmtPct1(num(pl.margin_after)) }))}</div></div>
-      <div class="dp-col"><div class="k">${esc(t('dsc.lost'))}</div><div class="v num red" data-v="profit-lost">-${fmtRp(Math.max(0, pb - pa))}</div></div></div>` : ''}
+      <div class="dp-col"><div class="k">${esc(t('dsc.lost'))}</div><div class="v num red" data-v="profit-lost">-${fmtRp(Math.max(0, pb - pa))}</div></div></div>` : pl.under_cost === true ? `<div class="notice red small" data-under-cost>${esc(t('dsc.under_cost'))}</div>` : ''}
     ${lines.length ? `<table class="tbl" style="margin:8px 0" data-disc-lines><tbody>${lines.slice(0, 30).map(l => `<tr><td>${esc(l.name)}</td><td class="r num">${esc(fmtQty(num(l.qty)))} ×</td><td class="r num">${fmtRp(int(l.unit_price))}</td></tr>`).join('')}</tbody></table>` : ''}
     ${pl.reason || a.note ? `<div style="margin-bottom:8px">${esc(t('reason'))}: <b>“${esc(pl.reason || a.note)}”</b></div>` : ''}`;
 }
@@ -10716,6 +10720,7 @@ Object.assign(I18N.id, {
   'apr.kind_disc': 'Diskon {pct}', 'apr.new_disc': 'Permintaan diskon dari {cashier} →',
   'dsc.list': 'Harga normal', 'dsc.amount': 'Diskon', 'dsc.total': 'Total dibayar', 'dsc.limit': 'Batas tanpa persetujuan', 'dsc.member': 'member {pct}',
   'dsc.profit_before': 'Laba sebelum diskon', 'dsc.profit_after': 'Laba setelah diskon', 'dsc.lost': 'Laba berkurang', 'dsc.margin': 'margin {pct}',
+  'dsc.under_cost': 'Setelah diskon ini harganya di bawah harga modal — barang dijual rugi.',
   'mem.badge': 'Member', 'mem.add': 'Tambah member', 'mem.hint': 'Pelanggan member mendapat diskon otomatis mulai pembelian ke-2. Diskon dihitung aplikasi kasir dari jumlah kunjungan.', 'mem.off': 'Program member sedang nonaktif (Pengaturan).',
   'mem.total': 'Jumlah member', 'mem.active30': 'Aktif 30 hari terakhir', 'mem.tiers': 'Tingkat diskon', 'mem.tier_txt': 'pembelian ke-{from}+: {pct}', 'mem.search': 'Cari nama, no. member, HP, e-mail…',
   'mem.no': 'No. member', 'mem.email': 'E-mail', 'mem.visits': 'Kunjungan', 'mem.last': 'Terakhir', 'mem.next_pct': 'Diskon berikutnya', 'mem.purchase_n': 'pembelian ke-{n}', 'mem.remove': 'Hapus member', 'mem.none': 'Belum ada member.',
@@ -10757,6 +10762,7 @@ Object.assign(I18N.ar, {
   'apr.kind_disc': 'خصم {pct}', 'apr.new_disc': 'طلب خصم من {cashier} ←',
   'dsc.list': 'السعر العادي', 'dsc.amount': 'الخصم', 'dsc.total': 'المبلغ المدفوع', 'dsc.limit': 'الحد دون موافقة', 'dsc.member': 'عضو {pct}',
   'dsc.profit_before': 'الربح قبل الخصم', 'dsc.profit_after': 'الربح بعد الخصم', 'dsc.lost': 'نقص الربح', 'dsc.margin': 'هامش {pct}',
+  'dsc.under_cost': 'بعد هذا الخصم يصبح السعر أقل من سعر التكلفة — البيع بخسارة.',
   'mem.badge': 'عضو', 'mem.add': 'إضافة عضو', 'mem.hint': 'يحصل العضو على خصم تلقائي ابتداءً من الشراء الثاني، يحسبه تطبيق الكاشير من عدد الزيارات.', 'mem.off': 'برنامج العضوية متوقف (الإعدادات).',
   'mem.total': 'عدد الأعضاء', 'mem.active30': 'نشطون آخر 30 يوماً', 'mem.tiers': 'درجات الخصم', 'mem.tier_txt': 'من الشراء {from}: {pct}', 'mem.search': 'ابحث بالاسم أو رقم العضوية أو الهاتف أو البريد…',
   'mem.no': 'رقم العضوية', 'mem.email': 'البريد الإلكتروني', 'mem.visits': 'الزيارات', 'mem.last': 'آخر زيارة', 'mem.next_pct': 'الخصم القادم', 'mem.purchase_n': 'الشراء رقم {n}', 'mem.remove': 'إلغاء العضوية', 'mem.none': 'لا يوجد أعضاء بعد.',
@@ -11469,7 +11475,8 @@ const FIN = { preset: 'month', from: '', to: '', group: 'day', data: null, pos: 
 const FIN_PRESETS = ['today', 'yesterday', '7d', 'month', 'lastmonth', 'year'];
 const FIN_POS_TTL = 120000; // the position of the same period is read again after 2 minutes (or with "Muat ulang")
 const finRange = p => p === 'year' ? [today().slice(0, 4) + '-01-01', today()] : presetRange(p);
-const finCost = () => canSeeCost(); // HPP, laba and stock value: the owner, and the manager / accountant when the owner allows costs
+const finCost = () => canSeeCost(); // stock value (neraca): the owner, and the manager / accountant when the owner allows costs
+const finProfit = () => canSeeMargin(); // v83: HPP, laba and margins of the laba rugi — the owner's alone
 const finShort = n => (n < 0 ? '−' : '') + fmtShort(Math.abs(Math.round(n)));
 const finWeek = ymd => addDays(ymd, -((new Date(ymd + 'T00:00:00Z').getUTCDay() + 6) % 7)); // the Monday of its week
 RENDER.finance = function () {
@@ -11503,7 +11510,7 @@ async function finLoad(force) {
 /** Laba rugi of the period: buckets for the chart and the P&L lines (definitions as Laporan / profit_loss). */
 function finCompute(d, P, from, to, group) {
   const ok = d.sales.filter(s => s.status !== 'void');
-  const cost = finCost() && (P ? P.see_cost !== false : true) && ok.every(s => s.profit != null || s.total_cost != null);
+  const cost = finProfit() && (P ? P.see_cost !== false : true) && ok.every(s => s.profit != null || s.total_cost != null);
   const gp = s => s.profit != null ? int(s.profit) : int(s.total) - int(s.total_cost); // the owner's sale profit; total − HPP for the others
   const keyOf = dt => group === 'month' ? String(dt).slice(0, 7) : group === 'week' ? finWeek(String(dt).slice(0, 10)) : String(dt).slice(0, 10);
   const B = [];
@@ -11597,7 +11604,7 @@ function finPLHTML(C) {
   return `<div class="panel" style="margin-bottom:14px" id="fin-pl"><h3>${ic('report')} ${esc(t('fin.pl_table'))}</h3><div class="pb">
     <div class="tbl-wrap" style="border:0;border-radius:0"><table class="tbl" id="fin-pl-table"><tbody>${finPLRows(L).map(line).join('')}</tbody></table></div>
     <div class="small muted" style="margin-top:6px">${esc(t('fin.pl_counts', { n: fmtNum(L.count) }))}${C.extraOk ? '' : ` · <span class="red">${esc(t('fin.extra_missing'))}</span>`}</div>
-    <div class="small muted" style="margin-top:4px">${esc(t(L.cost ? 'fin.pl_hint' : 'fin.no_cost'))}</div></div></div>`;
+    <div class="small muted" style="margin-top:4px">${esc(t(L.cost ? 'fin.pl_hint' : 'fin.no_profit'))}</div></div></div>`;
 }
 function finChartHTML(C) {
   const keys = finSeriesKeys(C.L.cost);
@@ -11726,13 +11733,14 @@ Object.assign(I18N.id, {
   'fin.sl_rev': 'Pendapatan', 'fin.sl_exp': 'Beban', 'fin.sl_net': 'Laba bersih', 'fin.sl_sales': 'Penjualan',
   'fin.tap_hint': 'Ketuk grafik untuk melihat angka satu hari / minggu / bulan.',
   'fin.chart_hint': 'Pendapatan = penjualan setelah diskon dan retur − HPP. Laba bersih = Pendapatan − Beban (di bawah garis nol = rugi). Selisih stok opname dan koreksi harga hanya di tabel.',
-  'fin.chart_hint_nc': 'Penjualan bersih (setelah diskon dan retur) dan beban. HPP dan laba hanya untuk yang diizinkan pemilik melihat modal.',
+  'fin.chart_hint_nc': 'Penjualan bersih (setelah diskon dan retur) dan beban. HPP dan laba hanya untuk pemilik.',
   'fin.pl_table': 'Laporan laba rugi', 'fin.r_gross_sales': 'Penjualan kotor', 'fin.r_disc': 'Diskon / promo', 'fin.r_ret': 'Retur pelanggan — uang kembali ({n})',
   'fin.r_net_sales': 'Penjualan bersih', 'fin.r_hpp': 'HPP (harga pokok penjualan)', 'fin.r_gross': 'Laba kotor', 'fin.r_exp_total': 'Total beban',
   'fin.r_op': 'Laba usaha', 'fin.r_stock': 'Selisih stok (opname / penyesuaian)', 'fin.r_collected': 'Koreksi harga yang ditagih', 'fin.r_net': 'Laba bersih', 'fin.r_loss': 'Rugi bersih',
   'fin.pl_counts': '{n} transaksi (tanpa yang batal)', 'fin.extra_missing': 'retur & koreksi harga belum terbaca — muat ulang',
   'fin.pl_hint': 'Sama dengan Laporan → Laba rugi untuk periode yang sama. HPP sudah dikurangi barang retur yang kembali ke rak (harga modal hari ini).',
-  'fin.no_cost': 'HPP, laba, nilai stok dan ekuitas hanya untuk pemilik dan yang diizinkan pemilik melihat harga modal.',
+  'fin.no_cost': 'Nilai stok dan ekuitas hanya untuk pemilik dan yang diizinkan pemilik melihat harga modal.',
+  'fin.no_profit': 'HPP, laba dan margin hanya untuk pemilik.',
   'fin.cash_title': 'Saldo kas & bank', 'fin.as_of': 'per {date}', 'fin.drawers': 'Kas laci kasir ({n} terbuka)', 'fin.drawers_hint': 'Uang tunai yang seharusnya ada di laci sekarang',
   'fin.drawers_none': 'Tidak ada laci kasir yang terbuka.', 'fin.drawer_since': 'sejak {at}, modal {o}', 'fin.drawer_of': 'Laci {n}',
   'fin.opening': 'Saldo awal {date}: {amt}', 'fin.no_opening': 'Saldo awal belum diisi', 'fin.since_d': 'sejak {date}', 'fin.in_period': 'periode ini', 'fin.balance': 'Saldo',
@@ -11759,13 +11767,14 @@ Object.assign(I18N.ar, {
   'fin.sl_rev': 'الإيراد', 'fin.sl_exp': 'المصاريف', 'fin.sl_net': 'صافي الربح', 'fin.sl_sales': 'المبيعات',
   'fin.tap_hint': 'اضغط على الرسم لترى أرقام يوم / أسبوع / شهر.',
   'fin.chart_hint': 'الإيراد = المبيعات بعد الخصم والمرتجعات − تكلفة البضاعة. صافي الربح = الإيراد − المصاريف (تحت خط الصفر = خسارة). فروقات الجرد وتصحيح الأسعار في الجدول فقط.',
-  'fin.chart_hint_nc': 'صافي المبيعات (بعد الخصم والمرتجعات) والمصاريف. تكلفة البضاعة والربح فقط لمن سمح له المالك برؤية سعر الشراء.',
+  'fin.chart_hint_nc': 'صافي المبيعات (بعد الخصم والمرتجعات) والمصاريف. تكلفة البضاعة المباعة والربح للمالك فقط.',
   'fin.pl_table': 'قائمة الأرباح والخسائر', 'fin.r_gross_sales': 'إجمالي المبيعات', 'fin.r_disc': 'الخصومات والعروض', 'fin.r_ret': 'مرتجعات الزبائن — المبالغ المعادة ({n})',
   'fin.r_net_sales': 'صافي المبيعات', 'fin.r_hpp': 'تكلفة البضاعة المباعة', 'fin.r_gross': 'مجمل الربح', 'fin.r_exp_total': 'إجمالي المصاريف',
   'fin.r_op': 'الربح التشغيلي', 'fin.r_stock': 'فروقات المخزون (الجرد / التسوية)', 'fin.r_collected': 'فروقات أسعار تم تحصيلها', 'fin.r_net': 'صافي الربح', 'fin.r_loss': 'صافي الخسارة',
   'fin.pl_counts': '{n} عملية (بدون الملغاة)', 'fin.extra_missing': 'لم تُقرأ المرتجعات وتصحيحات الأسعار بعد — أعد التحميل',
   'fin.pl_hint': 'مطابق لصفحة التقارير ← الأرباح والخسائر لنفس الفترة. تكلفة البضاعة مخصوم منها ما رجع إلى الرف من المرتجعات (بسعر الشراء اليوم).',
-  'fin.no_cost': 'تكلفة البضاعة والربح وقيمة المخزون وحقوق الملكية تظهر فقط للمالك ولمن سمح له المالك برؤية سعر الشراء.',
+  'fin.no_cost': 'قيمة المخزون وحقوق الملكية تظهر فقط للمالك ولمن سمح له المالك برؤية سعر الشراء.',
+  'fin.no_profit': 'تكلفة البضاعة المباعة والربح والهامش للمالك فقط.',
   'fin.cash_title': 'أرصدة النقد والبنوك', 'fin.as_of': 'حتى {date}', 'fin.drawers': 'نقد أدراج الكاشير ({n} مفتوح)', 'fin.drawers_hint': 'النقد الذي يجب أن يكون في الدرج الآن',
   'fin.drawers_none': 'لا يوجد درج كاشير مفتوح.', 'fin.drawer_since': 'منذ {at}، رصيد البداية {o}', 'fin.drawer_of': 'درج {n}',
   'fin.opening': 'الرصيد الافتتاحي {date}: {amt}', 'fin.no_opening': 'لم يُدخل الرصيد الافتتاحي بعد', 'fin.since_d': 'منذ {date}', 'fin.in_period': 'في هذه الفترة', 'fin.balance': 'الرصيد',
@@ -12502,7 +12511,7 @@ Object.assign(I18N.id, {
   'fee.add': 'Biaya tambahan (ongkir)', 'fee.title': 'Biaya tambahan', 'fee.remove': 'Hapus biaya tambahan', 'fee.k_ongkir': 'Ongkir', 'fee.k_bongkar': 'Bongkar muat',
   'fee.k_lainnya': 'Biaya lain', 'fee.note': 'Keterangan', 'fee.note_ph': 'mis. ke Condet, 2 dus',
   'hm.btn': 'Daftar harga modal', 'hm.title': 'Daftar harga modal', 'hm.cost': 'Harga modal', 'hm.last': 'Barang masuk terakhir', 'hm.margin': 'Margin',
-  'hm.no_cost': 'belum ada', 'hm.no_in': 'tidak ada barang masuk 1 tahun', 'hm.only_zero': 'Hanya yang belum ada harga modal',
+  'hm.no_cost': 'belum ada', 'hm.under': 'di bawah harga modal', 'hm.no_in': 'tidak ada barang masuk 1 tahun', 'hm.only_zero': 'Hanya yang belum ada harga modal',
   'hm.sum': '{n} produk · {z} belum ada harga modal',
   'hm.hint': 'Harga modal = rata-rata harga beli dari barang masuk (berubah sendiri setiap barang masuk dengan harga di nota). Barang masuk tanpa harga tidak mengubahnya.'
 });
@@ -12517,7 +12526,7 @@ Object.assign(I18N.ar, {
   'fee.add': 'تكلفة إضافية (توصيل)', 'fee.title': 'تكلفة إضافية', 'fee.remove': 'حذف التكلفة الإضافية', 'fee.k_ongkir': 'توصيل', 'fee.k_bongkar': 'تحميل وتنزيل',
   'fee.k_lainnya': 'تكلفة أخرى', 'fee.note': 'ملاحظة', 'fee.note_ph': 'مثل: إلى حي كذا، كرتونان',
   'hm.btn': 'قائمة سعر التكلفة', 'hm.title': 'قائمة سعر التكلفة', 'hm.cost': 'سعر التكلفة', 'hm.last': 'آخر بضاعة واردة', 'hm.margin': 'الهامش',
-  'hm.no_cost': 'غير موجود', 'hm.no_in': 'لا بضاعة واردة خلال سنة', 'hm.only_zero': 'فقط ما ليس له سعر تكلفة',
+  'hm.no_cost': 'غير موجود', 'hm.under': 'أقل من سعر التكلفة', 'hm.no_in': 'لا بضاعة واردة خلال سنة', 'hm.only_zero': 'فقط ما ليس له سعر تكلفة',
   'hm.sum': '{n} منتج · {z} بلا سعر تكلفة',
   'hm.hint': 'سعر التكلفة = متوسط سعر الشراء من البضاعة الواردة (يتغير تلقائيًا مع كل بضاعة واردة بسعر الفاتورة). البضاعة الواردة بلا سعر لا تغيّره.'
 });
