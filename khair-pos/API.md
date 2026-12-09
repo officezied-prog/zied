@@ -870,3 +870,14 @@ Worker (activity line by "Sistem", kind `kas`).
   supplier returns (`list_returns`: `value`, `refund`, line `unit_price` — the manager too now) and the photo list's supplier prices.
   `profit` / `line_profit` stay the owner's. A cashier never gets costs.
 - An older database that stored `false` is switched to `true` once by the last POS self-migration; a later `false` stays.
+
+## Margins and profit are the owner's alone (v83, 2026-12-09)
+
+- Whatever `akuntan_sees_cost` says, only the owner gets profit and margins. `profit` / `line_profit` (sales), `profit_loss` and the
+  year report already were; now also:
+  - notices (`bootstrap.notifications`): the "| laba x% → y% (Rp … → Rp …)" part is removed for every non-owner; "cost_price a→b"
+    still follows `costOk()`;
+  - discount approvals (`list_approvals`, `check_approval`, `request_discount`): `profit_before`, `profit_after`, `margin_before`,
+    `margin_after` and the summary's "| laba …" are removed for every non-owner; the manager instead gets `under_cost: true|false`
+    (the discount sells under cost or not). A cashier gets neither.
+- `finance_position` is unchanged (stock at cost per `costOk()`); the apps show HPP / laba of the period to the owner only.

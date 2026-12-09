@@ -158,7 +158,7 @@ test('owner sets a saldo awal: the balance = saldo awal + in − out on that acc
   expect((await asUser(page, 'Pemilik', '1234', 'bootstrap')).settings.acct_opening).toBeUndefined();
 });
 
-test('the accountant sees Keuangan (costs hidden unless the owner allows them, no saldo awal button); Arabic', async ({ page }) => {
+test('the accountant sees Keuangan (stock value only when the owner allows costs, never HPP / laba, no saldo awal button); Arabic', async ({ page }) => {
   await addAccountant(page, false);
   await nav(page, 'finance'); // from "Lainnya"
   await expect(page.locator('#fin-pl-table')).toBeVisible();
@@ -175,13 +175,14 @@ test('the accountant sees Keuangan (costs hidden unless the owner allows them, n
   await expect(page.locator('#view-finance')).toContainText('الأرباح والخسائر');
   await expect(page.locator('#view-finance')).toContainText('الميزانية');
   await expect(page.locator('#view-finance')).toContainText('أرصدة النقد والبنوك');
-  // the owner lets her see costs: HPP, laba and the stock value appear
+  // the owner lets her see costs: the stock value appears — HPP and laba stay the owner's (v83, owner 2026-12-09: «انزع نسبة الربح»)
   await editDb(page, 'db.settings.akuntan_sees_cost = true;');
   await staffSession(page, 'Lestari', '5555');
   await nav(page, 'finance');
-  await expect(page.locator('#fin-pl-table [data-fin-pl="hpp"]')).toHaveCount(1);
-  await expect(page.locator('#fin-pl-table [data-fin-pl="net"]')).toHaveCount(1);
   await expect(page.locator('[data-fin-bs="stock"] b.num')).toBeVisible();
+  await expect(page.locator('#fin-pl-table [data-fin-pl="hpp"]')).toHaveCount(0);
+  await expect(page.locator('#fin-pl-table [data-fin-pl="net"]')).toHaveCount(0);
+  await expect(page.locator('#view-finance')).toContainText('تكلفة البضاعة المباعة والربح والهامش للمالك فقط'); // still in Arabic
 });
 
 test('the manager without the cost setting has no Keuangan (and the server refuses); with it she has', async ({ page }) => {
@@ -196,7 +197,8 @@ test('the manager without the cost setting has no Keuangan (and the server refus
   await staffSession(page, 'Jihan', '2222');
   await expect(page.locator('#nav [data-view="finance"]')).toBeVisible(); // once the fresh settings arrive
   await nav(page, 'finance');
-  await expect(page.locator('#fin-pl-table [data-fin-pl="hpp"]')).toHaveCount(1);
+  await expect(page.locator('[data-fin-bs="stock"] b.num')).toBeVisible();
+  await expect(page.locator('#fin-pl-table [data-fin-pl="hpp"]')).toHaveCount(0); // v83: HPP and laba are the owner's
   await expect(page.locator('[data-act="fin-open-set"]')).toHaveCount(0); // the saldo awal stays the owner's
   expect((await asUser(page, 'Jihan', '2222', 'set_account_opening', { account_id: 'BA1', date: T, amount: 1000 })).error).toBe('FORBIDDEN');
 });

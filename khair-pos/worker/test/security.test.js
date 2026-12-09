@@ -171,6 +171,19 @@ test('a manager\'s notices hide cost prices and margins unless the owner lets he
   assert.match(o.body.notifications.find((x) => x.act_id === 'AC1').summary, /150000→160000 \| laba 12%/);
 });
 
+test('v83: with costs allowed the manager and the accountant see the cost in a notice, never the margin', async () => {
+  const db = seed(), e = env(db);
+  insert(db, 'pos_activity', { act_id: 'AC2', at: new Date().toISOString(), act_date: DAY, user: 'Siti', role: 'kasir', kind: 'notifikasi', ref: 'owner,manager,akuntan',
+    summary: 'Permintaan ubah harga oleh Siti: Kurma cost_price 150000→160000 | laba 12% → 8% (Rp 20000 → Rp 15000)', amount: 0, level: 'info' });
+  insert(db, 'pos_users', { id: 6, name: 'Aqil', role: 'akuntan', pin_hash: h('Aqil', '5555'), active: true });
+  for (const [u, pin] of [['Jihan', '2222'], ['Aqil', '5555']]) {
+    const r = await post(e, 'khair-pos', as(u, pin, 'bootstrap'));
+    const n = (r.body.notifications || []).find((x) => x.act_id === 'AC2');
+    assert.ok(n, u + ' gets the notice');
+    assert.match(n.summary, /150000→160000/, u); assert.doesNotMatch(n.summary, /laba|12%|20000/, u);
+  }
+});
+
 test('the photo list is for the owner, manager and accountant; supplier unit prices follow the cost setting', async () => {
   const db = seed(), e = env(db);
   insert(db, 'pos_photos', { photo_id: 'PH1', kind: 'masuk', ref: '', created_at: new Date().toISOString(), photo_date: DAY, user: 'Siti', extracted: JSON.stringify({ supplier: 'CV A', items: [{ name: 'Kurma', qty: 5, unit_price: 140000, total: 700000 }] }), match_status: '' });
