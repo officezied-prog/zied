@@ -10,7 +10,9 @@ CREATE TABLE IF NOT EXISTS pos_users (
   must_change INTEGER,
   master_hash TEXT,
   fail_count REAL,
-  locked_until TEXT
+  locked_until TEXT,
+  ext_fail REAL,
+  ext_locked_until TEXT
 );
 
 CREATE TABLE IF NOT EXISTS pos_settings (

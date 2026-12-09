@@ -161,7 +161,7 @@ CONFIG.PHOTO_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khai
 CONFIG.FIELD_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field';
 CONFIG.ATT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-att';
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
-const APP_VERSION = '3.9.2';
+const APP_VERSION = '3.10.0';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -387,10 +387,22 @@ async function apiRaw(action, data, cred, opts = {}) {
   API_PENDING.add(p);
   try { return await p; } finally { setBusy(-1); API_PENDING.delete(p); }
 }
+/** v84: this phone's device pass per account (`dev_trust`, given by the server after a login with the account's own PIN or
+ *  fingerprint; shared by every Khair app on this phone). Wrong PINs typed on a phone WITHOUT it lock only those phones out
+ *  — a stranger who knows the store key can no longer lock the staff out of their own phones. Not secret from its owner. */
+const TRUST = {
+  map() { try { const m = JSON.parse(localStorage.getItem('kpos.trust') || '{}'); return m && typeof m === 'object' && !Array.isArray(m) ? m : {}; } catch (e) { return {}; } },
+  get(u) { const k = String(u || '').trim().toLowerCase(); return (k && typeof this.map()[k] === 'string') ? this.map()[k] : ''; },
+  set(u, v) {
+    const k = String(u || '').trim().toLowerCase(); if (!k || typeof v !== 'string' || !v || v.length > 200) return;
+    try { const m = this.map(); if (m[k] === v) return; m[k] = v; const ks = Object.keys(m); if (ks.length > 40) delete m[ks[0]]; localStorage.setItem('kpos.trust', JSON.stringify(m)); } catch (e) { }
+  }
+};
 async function apiRawInner(action, data, cred, opts) {
   const body = { action, key: cred.key };
   if (cred.user) body.user = cred.user;
   if (cred.pin_hash) body.pin_hash = cred.pin_hash;
+  if (cred.user && TRUST.get(cred.user)) body.dev_trust = TRUST.get(cred.user);
   body.data = data || {};
   // v11: every request of this device carries data.device (where it is, with the user's consent) — not calls made for another user
   if (!opts.noDevice && body.data && typeof body.data === 'object' && !Array.isArray(body.data) && !body.data.device && (!S.user || !cred.user || String(cred.user).toLowerCase() === String(S.user).toLowerCase())) {
@@ -415,6 +427,7 @@ async function apiRawInner(action, data, cred, opts) {
   }
   if (res && (res.error === 'SERVER' || res.error === 'QUOTA')) throw serverDown(res);
   if (!res || res.ok !== true) throw new ApiError((res && res.error) || 'SERVER', res && res.message, res);
+  if (res.dev_trust && cred.user) TRUST.set(cred.user, res.dev_trust); // the pass is always the signed-in account's own
   return res;
 }
 /** Authenticated call with the current session; BAD_PIN / BAD_KEY send the user back to login. */
@@ -2458,7 +2471,7 @@ async function storedPhotoSrc(id) {
     let r;
     setBusy(1);
     try {
-      r = await fetch(CONFIG.PHOTO_URL + '/file/' + encodeURIComponent(id), { method: 'GET', headers: { 'X-Khair-Key': S.key, 'X-Khair-User': encodeURIComponent(S.user), 'X-Khair-Pin': S.pin_hash }, signal: ctrl ? ctrl.signal : undefined });
+      r = await fetch(CONFIG.PHOTO_URL + '/file/' + encodeURIComponent(id), { method: 'GET', headers: Object.assign({ 'X-Khair-Key': S.key, 'X-Khair-User': encodeURIComponent(S.user), 'X-Khair-Pin': S.pin_hash }, TRUST.get(S.user) ? { 'X-Khair-Trust': TRUST.get(S.user) } : {}), signal: ctrl ? ctrl.signal : undefined });
       if (!r.ok) { let j = {}; try { j = await r.json(); } catch (e) { } throw new ApiError(j.error || (r.status >= 500 ? 'SERVER' : 'NOT_FOUND'), j.message, j); }
       src = URL.createObjectURL(await r.blob());
     } catch (e) { if (e instanceof ApiError) throw e; throw new NetError(e && e.message); } finally { clearTimeout(timer); setBusy(-1); }
@@ -5949,7 +5962,7 @@ const ACT = {
   'user-unlock': async el => {
     const name = el.dataset.name; const c = await confirmBox(t('tamper.unlock_confirm', { name }), { danger: true }); if (!c.ok) return;
     try {
-      await api('clear_tamper', { name }); const u = S.users.find(x => x.name === name); if (u) u.tamper = false; toast(t('tamper.unlocked', { name }), 'ok');
+      await api('clear_tamper', { name }); const u = S.users.find(x => x.name === name); if (u) { u.tamper = false; u.locked = false; } toast(t('tamper.unlocked', { name }), 'ok'); // v84: a PIN lock too
       if (el.closest('#tamper-shots')) { closeModal(true); refreshAttention(); } // v36: unlocked from the photo window
       if (S.view === 'settings') RENDER.settings();
     }
@@ -11371,7 +11384,7 @@ function usersByRoleHTML() {
     return `<div class="usr-group" data-role-group="${r}"><h4 style="margin:10px 0 6px">${esc(t('usr.group_' + r))} <span class="muted small">(${list.length})</span></h4>
       ${list.length ? `<div class="tbl-wrap"><table class="tbl"><tbody>${list.map(u => `<tr data-user="${esc(u.name)}"><td><b>${esc(u.name)}</b> ${u.active === false ? `<span class="badge red" data-suspended="1">${esc(t('usr.suspended'))}</span>` : ''}${u.must_change ? ` <span class="badge amber" data-must="1">${esc(t('usr.must_change'))}</span>` : ''}${u.locked ? ` <span class="badge red" data-locked="1">${esc(t('usr.locked'))}</span>` : ''}${u.tamper ? ` <span class="badge red" data-tamper="1">${ic('lock')} ${esc(t('tamper.badge'))}</span>` : ''}${u.has_master ? ` <span class="badge gold" data-has-master="1">${ic('lock')} ${esc(t('mc.has'))}</span>` : ''}${canManageUser(u) ? `<br>
         <select class="input" style="width:auto;min-height:32px;padding:2px 6px;margin-top:4px" data-user-role="${esc(u.name)}" aria-label="${esc(t('set.role'))}">${assignableRoles().map(x => `<option value="${x}" ${u.role === x ? 'selected' : ''}>${esc(t('role.' + x))}</option>`).join('')}</select>` : ''}</td>
-        <td class="r" style="white-space:nowrap">${u.tamper && isOwner() ? `<button class="btn xs" data-act="tamper-shots" data-name="${esc(u.name)}">${ic('camera')} ${esc(t('tamper.photo_btn'))}</button> <button class="btn xs danger" data-act="user-unlock" data-name="${esc(u.name)}">${ic('lock')} ${esc(t('tamper.unlock'))}</button> ` : ''}${canRenameUser(u) ? `<button class="btn xs" data-act="user-swap" data-name="${esc(u.name)}">${ic('users')} ${esc(t('usr.swap'))}</button> ` : ''}${canManageUser(u) ? `<button class="btn xs" data-act="user-pin" data-name="${esc(u.name)}">${esc(t('set.reset_pin'))}</button> ` : ''}${u.active === false
+        <td class="r" style="white-space:nowrap">${u.tamper && isOwner() ? `<button class="btn xs" data-act="tamper-shots" data-name="${esc(u.name)}">${ic('camera')} ${esc(t('tamper.photo_btn'))}</button> ` : ''}${(u.tamper || u.locked) && isOwner() ? `<button class="btn xs danger" data-act="user-unlock" data-name="${esc(u.name)}">${ic('lock')} ${esc(t('tamper.unlock'))}</button> ` : ''}${canRenameUser(u) ? `<button class="btn xs" data-act="user-swap" data-name="${esc(u.name)}">${ic('users')} ${esc(t('usr.swap'))}</button> ` : ''}${canManageUser(u) ? `<button class="btn xs" data-act="user-pin" data-name="${esc(u.name)}">${esc(t('set.reset_pin'))}</button> ` : ''}${u.active === false
           ? (isOwner() ? `<button class="btn xs" data-act="user-reenable" data-name="${esc(u.name)}">${ic('check')} ${esc(t('set.reenable'))}</button>` : '')
           : (canSuspend(u) ? `<button class="btn xs danger" data-act="user-suspend" data-name="${esc(u.name)}">${esc(t('set.suspend'))}</button>` : '')}</td></tr>`).join('')}</tbody></table></div>`
       : `<div class="small muted" data-empty-group>${esc(t(r === 'akuntan' ? 'usr.akuntan_note' : 'usr.group_empty'))}</div>`}</div>`;

@@ -100,7 +100,7 @@
 <script src="../shared/app-update.js"></script>
 <script>
 'use strict';
-const APP_VERSION = '1.1.1'; // v69: shown in the header; the update signal (shared/app-update.js): bump with every change of this app
+const APP_VERSION = '1.1.2'; // v69: shown in the header; the update signal (shared/app-update.js): bump with every change of this app
 // Same-site framing is allowed: the owner app shows البرادات as one of its own pages. Any other framer is refused.
 const EMBED = (() => { if (window.top === window.self) return false; try { return window.top.location.origin === location.origin; } catch (e) { return false; } })();
 if (window.top !== window.self && !EMBED) { try { window.top.location = window.location.href; } catch (e) { document.documentElement.innerHTML = ''; } }
@@ -253,8 +253,20 @@ function copyText(s) { (navigator.clipboard ? navigator.clipboard.writeText(s) :
 function waLink(num, text) { return 'https://wa.me/' + encodeURIComponent(num || '') + '?text=' + encodeURIComponent(text); }
 
 /* ---------- API ---------- */
+/** v84: this phone's device pass per account (`dev_trust`, given by the server after a login with the account's own PIN or
+ *  fingerprint; shared by every Khair app on this phone). Wrong PINs typed on a phone WITHOUT it lock only those phones out
+ *  — a stranger who knows the store key can no longer lock the staff out of their own phones. Not secret from its owner. */
+const TRUST = {
+  map() { try { const m = JSON.parse(localStorage.getItem('kpos.trust') || '{}'); return m && typeof m === 'object' && !Array.isArray(m) ? m : {}; } catch (e) { return {}; } },
+  get(u) { const k = String(u || '').trim().toLowerCase(); return (k && typeof this.map()[k] === 'string') ? this.map()[k] : ''; },
+  set(u, v) {
+    const k = String(u || '').trim().toLowerCase(); if (!k || typeof v !== 'string' || !v || v.length > 200) return;
+    try { const m = this.map(); if (m[k] === v) return; m[k] = v; const ks = Object.keys(m); if (ks.length > 40) delete m[ks[0]]; localStorage.setItem('kpos.trust', JSON.stringify(m)); } catch (e) { }
+  }
+};
 async function api(action, data) {
   const body = { action, key: S.key, user: S.user, pin_hash: S.pin_hash, data: data || {} };
+  if (S.user && TRUST.get(S.user)) body.dev_trust = TRUST.get(S.user);
   let r;
   try {
     if (MOCK) r = await KColdMock.api(body);
@@ -265,6 +277,7 @@ async function api(action, data) {
     if (action !== 'login' && ['BAD_PIN', 'BAD_KEY', 'LOCKED', 'PIN_CHANGE_REQUIRED'].includes(e.error)) { logout(); }
     throw e;
   }
+  if (r.dev_trust && body.user) TRUST.set(body.user, r.dev_trust); // the pass is always the signed-in account's own
   return r;
 }
 /** A write: runs, toasts, reloads the data, re-renders. Returns the response or null. */
@@ -286,6 +299,7 @@ function loadChatMock() {
 async function apiChat(action, data) {
   if (!S.pin_hash) { const e = new Error('NO_SESSION'); e.code = 'NO_SESSION'; throw e; }
   const body = { action, key: S.key, user: S.user, pin_hash: S.pin_hash, data: data || {} };
+  if (S.user && TRUST.get(S.user)) body.dev_trust = TRUST.get(S.user);
   const mkErr = (code, message) => { const e = new Error(message || code); e.code = code; return e; };
   let r;
   if (MOCK) {

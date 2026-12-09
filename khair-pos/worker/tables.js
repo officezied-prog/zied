@@ -11,6 +11,7 @@ export const TABLES = {
   pos_users: {
     name: 'string', role: 'string', pin_hash: 'string', active: 'boolean',
     must_change: 'boolean', master_hash: 'string', fail_count: 'number', locked_until: 'string',
+    ext_fail: 'number', ext_locked_until: 'string', // v84: wrong PINs from phones without the account's device pass (src/authgate.js)
   },
   pos_settings: {
     skey: 'string', svalue: 'string',
