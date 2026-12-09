@@ -1595,7 +1595,8 @@ switch (req.action) {
     var tu = users.find(function (u) { return str(u.name).toLowerCase() === tn; });
     if (!tu) return fail('NOT_FOUND', 'Pengguna tidak ditemukan');
     writeLocked(LOCKED.filter(function (x) { return x !== tn; }));
-    if (num(tu.fail_count) > 0 || str(tu.locked_until)) ops.users.push(forWrite(Object.assign({}, clean(tu), { fail_count: 0, locked_until: '' }), tu.id));
+    // v84: a stranger's lock too (src/authgate.js ext_fail / ext_locked_until — wrong PINs from phones without the account's device pass)
+    if (num(tu.fail_count) > 0 || str(tu.locked_until) || num(tu.ext_fail) > 0 || str(tu.ext_locked_until)) ops.users.push(forWrite(Object.assign({}, clean(tu), { fail_count: 0, locked_until: '' }, 'ext_fail' in tu ? { ext_fail: 0, ext_locked_until: '' } : {}), tu.id));
     logAct('tamper', 'Pemilik membuka kunci akun ' + tu.name, tu.name, 0, 'warn');
     return done({ ok: true, user: { name: tu.name, role: tu.role, active: tu.active !== false } });
   }
@@ -1654,7 +1655,7 @@ switch (req.action) {
       })() : null,
       // v50: the repacks being packed now (started, not yet confirmed by the manager)
       repacks_open: ['owner', 'manager', 'kasir', 'akuntan'].indexOf(role) >= 0 ? rows('Get Open Repacks').map(repackOut) : [],
-      users: users.map(function (u) { return role === 'owner' ? { name: u.name, role: u.role, active: u.active !== false, must_change: u.must_change === true, locked: Date.parse(u.locked_until) > Date.now(), tamper: isLocked(u.name), has_master: u.role === 'owner' && isHash(u.master_hash) } : { name: u.name, role: u.role, active: u.active !== false }; }),
+      users: users.map(function (u) { return role === 'owner' ? { name: u.name, role: u.role, active: u.active !== false, must_change: u.must_change === true, locked: Date.parse(u.locked_until) > Date.now() || Date.parse(u.ext_locked_until) > Date.now(), tamper: isLocked(u.name), has_master: u.role === 'owner' && isHash(u.master_hash) } : { name: u.name, role: u.role, active: u.active !== false }; }),
       via_master: viaMaster, must_change: me.must_change === true && !viaMaster,
       shift: shiftOut(myShift),
       open_shifts: isApprover ? openShifts.map(shiftOut) : [],
@@ -4439,7 +4440,7 @@ switch (req.action) {
       name: newName || (ex ? ex.name : name), role: newRole, pin_hash: isHash(data.pin_hash) ? data.pin_hash : ex.pin_hash, active: active,
       must_change: newPin ? !self : (ex ? ex.must_change === true : false)
     });
-    if (newPin) { u.fail_count = 0; u.locked_until = ''; }
+    if (newPin) { u.fail_count = 0; u.locked_until = ''; if (ex && 'ext_fail' in ex) { u.ext_fail = 0; u.ext_locked_until = ''; } } // v84: a stranger's lock too
     if (users.some(function (x) { return isHash(x.master_hash) && x.master_hash === u.pin_hash; })) return fail('INVALID', 'PIN tidak valid');
     delete u.id;
     ops.users.push(forWrite(u, ex ? ex.id : -1));

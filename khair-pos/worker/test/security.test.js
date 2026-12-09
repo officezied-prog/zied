@@ -35,6 +35,8 @@ async function post(e, route, body) {
 }
 const as = (user, pin, action, data = {}) => ({ action, key: KEY, user, pin_hash: pin.length === 64 ? pin : h(user, pin), data });
 const userRow = (db, name) => ({ ...db.prepare('SELECT fail_count, locked_until FROM pos_users WHERE name = ?').get(name) });
+// v84: wrong PINs from a phone without the account's device pass are counted apart (src/authgate.js)
+const extRow = (db, name) => { try { return { ...db.prepare('SELECT ext_fail, ext_locked_until FROM pos_users WHERE name = ?').get(name) }; } catch (e) { return {}; } };
 
 test('lock tiers: 5 → 15 min, 10 → 1 h, 15 → 6 h, 20 and more → 24 h; none in between', () => {
   assert.deepEqual([1, 4, 5, 6, 9, 10, 15, 20, 25, 40].map(lockMinutes), [0, 0, 15, 0, 0, 60, 360, 1440, 1440, 1440]);
@@ -55,18 +57,19 @@ test('a wrong store key is refused on EVERY endpoint before any table is read (n
   assert.equal(u.body.error, 'BAD_PIN'); assert.equal(u.calls, 1);
 });
 
-test('wrong PINs are counted on every endpoint together: the 5th locks the account everywhere, the owner is told', async () => {
+test('wrong PINs are counted on every endpoint together: the 5th locks the account everywhere (for phones without its pass), the owner is told', async () => {
   const db = seed(), e = env(db);
   const wrong = (route) => post(e, route, as('Pemilik', '0000', 'bootstrap'));
   for (const route of ['khair-chat', 'khair-pos-photo', 'khair-field', 'khair-att']) {
     const r = await wrong(route);
     assert.equal(r.body.error, 'BAD_PIN', route);
   }
-  assert.equal(userRow(db, 'Pemilik').fail_count, 4);
+  assert.equal(extRow(db, 'Pemilik').ext_fail, 4); // v84: no device pass → the stranger's count
+  assert.equal(userRow(db, 'Pemilik').fail_count || 0, 0);
   const fifth = await wrong('khair-cold');
   assert.equal(fifth.body.error, 'LOCKED', JSON.stringify(fifth.body));
   assert.match(fifth.body.message, /Coba lagi .*WIB/);
-  // locked: even the right PIN waits, on any endpoint
+  // locked: even the right PIN waits, on any endpoint (from a phone without the account's pass)
   const right = await post(e, 'khair-pos', as('Pemilik', '1234', 'bootstrap'));
   assert.equal(right.body.error, 'LOCKED');
   const act = db.prepare("SELECT * FROM pos_activity WHERE kind = 'keamanan'").all();
@@ -74,20 +77,21 @@ test('wrong PINs are counted on every endpoint together: the 5th locks the accou
   assert.equal(act[0].level, 'danger');
   assert.match(act[0].summary, /PIN salah 5 kali .* Pemilik .* 15 menit/);
   // the lock ends: the right PIN works again and resets the count
-  db.prepare("UPDATE pos_users SET locked_until = ? WHERE name = 'Pemilik'").run(new Date(Date.now() - 1000).toISOString());
+  db.prepare("UPDATE pos_users SET ext_locked_until = ? WHERE name = 'Pemilik'").run(new Date(Date.now() - 1000).toISOString());
   const ok = await post(e, 'khair-pos', as('Pemilik', '1234', 'bootstrap'));
   assert.equal(ok.body.ok, true, JSON.stringify(ok.body).slice(0, 200));
-  assert.deepEqual(userRow(db, 'Pemilik'), { fail_count: 0, locked_until: '' });
+  assert.deepEqual(extRow(db, 'Pemilik'), { ext_fail: 0, ext_locked_until: '' });
 });
 
 test('longer locks after more wrong PINs (1 h at 10, 24 h at 20); the master code still opens an account', async () => {
   const db = seed(), e = env(db);
-  db.prepare("UPDATE pos_users SET fail_count = 9 WHERE name = 'Siti'").run();
+  await post(e, 'khair-pos', as('Siti', '1111', 'login')); // (the stranger's columns exist after a first request)
+  db.prepare("UPDATE pos_users SET ext_fail = 9 WHERE name = 'Siti'").run();
   const t0 = Date.now(), r = await post(e, 'khair-chat', as('Siti', '0000', 'chat_bootstrap'));
   assert.equal(r.body.error, 'LOCKED');
   const mins = (Date.parse(r.body.locked_until) - t0) / 60000;
   assert.ok(mins > 59 && mins < 61, String(mins));
-  db.prepare("UPDATE pos_users SET fail_count = 19, locked_until = '' WHERE name = 'Siti'").run();
+  db.prepare("UPDATE pos_users SET ext_fail = 19, ext_locked_until = '' WHERE name = 'Siti'").run();
   const r2 = await post(e, 'khair-att', as('Siti', '0000', 'att_bootstrap'));
   assert.ok((Date.parse(r2.body.locked_until) - Date.now()) / 3600000 > 23.9);
   // the owner's master code passes the gate (the handlers decide what it may do)
@@ -100,7 +104,7 @@ test('the photo file GET counts wrong PINs too (401), like every endpoint', asyn
   const get = (pin) => worker.fetch(new Request('https://w.test/webhook/khair-pos-photo/file/PHX', { headers: { 'X-Khair-Key': KEY, 'X-Khair-User': 'Jihan', 'X-Khair-Pin': h('Jihan', pin) } }), e);
   const r = await get('0000');
   assert.equal(r.status, 401);
-  assert.equal(userRow(db, 'Jihan').fail_count, 1);
+  assert.equal(extRow(db, 'Jihan').ext_fail, 1);
   const bad = await worker.fetch(new Request('https://w.test/webhook/khair-pos-photo/file/PHX', { headers: { 'X-Khair-Key': 'WRONG', 'X-Khair-User': 'Jihan', 'X-Khair-Pin': h('Jihan', '2222') } }), e);
   assert.equal(bad.status, 401); assert.equal((await bad.json()).error, 'BAD_KEY');
 });

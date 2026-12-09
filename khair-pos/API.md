@@ -881,3 +881,19 @@ Worker (activity line by "Sistem", kind `kas`).
     `margin_after` and the summary's "| laba …" are removed for every non-owner; the manager instead gets `under_cost: true|false`
     (the discount sells under cost or not). A cashier gets neither.
 - `finance_position` is unchanged (stock at cost per `costOk()`); the apps show HPP / laba of the period to the owner only.
+
+## The device pass: a stranger's wrong PINs cannot lock the staff out (v84, 2026-12-09)
+
+- Every answer `ok: true` to a request signed with the account's OWN PIN (or its fingerprint / face login) carries
+  `dev_trust` when the request sent none or an old one: base64url HMAC-SHA256 of a server-only random secret (table `pos_secret`,
+  made on first use, never sent) over `trust|<user id>|<pin_hash>`. Never for the owner's master code, never on `change_pin` /
+  `save_user` (a new PIN makes a new pass; it comes with the next request). The apps keep it per account on that phone
+  (localStorage `kpos.trust`, shared by the Khair apps) and send it as `dev_trust` in every request body of that account, the login
+  included; the stored-photo GET sends it as the header `X-Khair-Trust` (only when the phone has one).
+- Wrong PINs (and refused fingerprint logins) from a request WITHOUT the account's pass count on `pos_users.ext_fail` and lock with
+  `ext_locked_until` (same tiers as v71: 5 → 15 min, 10 → 1 h, 15 → 6 h, 20+ → 24 h); that lock refuses only requests without the
+  pass, so the staff's own phones keep working while someone else guesses. Wrong PINs typed on a phone WITH the pass count on
+  `fail_count` / `locked_until` as before (own typos). A right PIN clears `fail_count`, and `ext_fail` only while no stranger's
+  lock runs (the guesser's count keeps growing). The owner's `clear_tamper` and a new PIN (`save_user`) clear both; `bootstrap.users[].locked`
+  (owner) is true for either lock, and the owner app shows "Buka kunci" for it.
+- Bodies over 12 MB are refused before they are read (`413`, `{ ok: false, error: 'INVALID' }`); the largest photo is 8 MB.

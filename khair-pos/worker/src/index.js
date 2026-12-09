@@ -9,7 +9,7 @@ import { handleAtt } from './attendance.js';
 import { handlePhoto, handlePhotoFile } from './photo.js';
 import { handleCold } from './cold.js';
 import { handleBrad, handleWaWebhook, handleLalaCron, handleLalaWebhook } from './brad.js';
-import { authGate, credsOf } from './authgate.js';
+import { authGate, credsOf, trustToken } from './authgate.js';
 import { PASSKEY_OPEN, PASSKEY_ACTIONS, passkeyOpen, passkeyAction, passkeyAfterUserChange } from './passkey.js';
 import { auditReminderTick, auditWaAction } from './audit.js';
 import { withTableCache, QuotaError } from './tablecache.js';
@@ -18,9 +18,11 @@ const CORS = {
   'Access-Control-Allow-Origin': '*', // store-key auth, no cookies → safe
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   // v36: the stored-photo GET sends the usual credentials as headers (never in the URL).
-  'Access-Control-Allow-Headers': 'Content-Type, X-Khair-Key, X-Khair-User, X-Khair-Pin',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Khair-Key, X-Khair-User, X-Khair-Pin, X-Khair-Trust', // v84: + the device pass
   'Access-Control-Max-Age': '86400',
 };
+
+const MAX_BODY = 12 * 1024 * 1024; // v84: bytes of a request body (the largest photo is 8 MB of base64)
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -118,7 +120,7 @@ export default {
         const fileDb = d1Adapter(env.DB);
         // v71: the same gate as every endpoint (store key before any read; wrong PINs counted and locked)
         let fileUser = ''; try { fileUser = decodeURIComponent(String(headers['x-khair-user'] || '')); } catch (e) { fileUser = ''; }
-        const refused = await authGate(fileDb, { key: headers['x-khair-key'], user: fileUser, pin_hash: headers['x-khair-pin'], action: 'photo_file' }, env.STORE_KEY,
+        const refused = await authGate(fileDb, { key: headers['x-khair-key'], user: fileUser, pin_hash: headers['x-khair-pin'], action: 'photo_file', dev_trust: String(headers['x-khair-trust'] || '') }, env.STORE_KEY,
           { route: 'photo-file', ip: headers['cf-connecting-ip'] || '' });
         if (refused) return json(refused, 401);
         const r = await handlePhotoFile(fileDb, id, headers, env.STORE_KEY, env);
@@ -182,8 +184,13 @@ export default {
     if (!env || !env.DB || !env.STORE_KEY) {
       return json({ ok: false, error: 'SERVER', message: 'Backend not configured' }, 500);
     }
+    // v84 security: a request larger than any app sends (a photo is ≤ 8 MB of base64, src/photo.js) is refused before it is read or
+    // parsed — a giant body cannot use up the Worker's time.
+    const tooBig = { ok: false, error: 'INVALID', message: 'Permintaan terlalu besar' };
+    if (Number(request.headers.get('content-length') || 0) > MAX_BODY) return json(tooBig, 413);
     // Read as text and let parseRequest handle JSON/text, exactly as the n8n node did.
     let text = await request.text();
+    if (text.length > MAX_BODY) return json(tooBig, 413);
     const headers = {};
     request.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
     // Route by path. khair-pos-photo → Photo (needs env for the AI key), khair-field →
@@ -207,12 +214,13 @@ export default {
           return json(pk.answer, 200);
         }
         viaPasskey = pk.login;
-        text = JSON.stringify({ action: 'login', key: creds.key, user: pk.login.user, pin_hash: pk.login.pin_hash, data: pk.login.data });
+        text = JSON.stringify({ action: 'login', key: creds.key, user: pk.login.user, pin_hash: pk.login.pin_hash, data: pk.login.data, dev_trust: creds.dev_trust });
         creds = credsOf(text);
       }
       // v71 security: one gate before any table is read — the store key (no read at all when it is wrong), then the PIN with the
       // lockout counted on every endpoint (src/authgate.js). The handlers keep all their own checks.
-      const refused = await authGate(adapter, creds, env.STORE_KEY, { route, ip: headers['cf-connecting-ip'] || '' });
+      const gate = {}; // v84: who passed (to hand a phone without its device pass the pass)
+      const refused = await authGate(adapter, creds, env.STORE_KEY, { route, ip: headers['cf-connecting-ip'] || '', out: gate });
       // a refusal writes nothing more (not even the usage meter): a flood of refused requests costs one small read each at most
       if (refused) return json(refused, 200); // business errors (ok:false) are 200, as before
       adapter.req = { route, action: creds.action }; // v74: the quota guard (src/tablecache.js) refuses by endpoint and action
@@ -239,6 +247,16 @@ export default {
       }
       // v77: a login opened by a passkey answers like a PIN login, plus the PIN hash the app then sends with each request
       if (viaPasskey && response && response.ok === true) { response.pin_hash = viaPasskey.pin_hash; response.via_passkey = true; }
+      // v84: a phone that signed in with the account's OWN PIN (or fingerprint) and has no / an old device pass gets it now — never
+      // through the owner's master code. One small read per Worker instance (the secret), then only an HMAC.
+      // A new PIN (change_pin / save_user) makes a new pass: it comes with the next request.
+      if (gate.me && !gate.viaMaster && response && typeof response === 'object' && !Array.isArray(response) && response.ok === true
+        && creds.action !== 'change_pin' && creds.action !== 'save_user') {
+        try {
+          const tok = await trustToken(adapter, gate.me);
+          if (tok && tok !== creds.dev_trust) response.dev_trust = tok;
+        } catch (e) { /* the pass never stops a request */ }
+      }
       const counted = recordUsage(env.DB, adapter.use, new Date(), route + ':' + creds.action);
       if (ctx && ctx.waitUntil) ctx.waitUntil(counted); else await counted; // tests (no ctx) wait for it
       return json(response, 200); // business errors (ok:false) are 200, as n8n returned them

@@ -114,6 +114,9 @@ export const POS_MIGRATIONS = [
   // database — reaches this statement with 0 or 40 and is left alone. The owner can switch it off again in Pengaturan (a statement
   // of this list runs once; the write raises the settings' cache version like any write).
   "UPDATE pos_settings SET svalue = 'true' WHERE skey = 'akuntan_sees_cost' AND (SELECT v FROM pos_meta WHERE k = 'schema:pos') >= 61",
+  // v84 security: a stranger's wrong PINs (no device pass) are counted and locked apart (src/authgate.js; it adds them itself too)
+  'ALTER TABLE pos_users ADD COLUMN ext_fail REAL',
+  'ALTER TABLE pos_users ADD COLUMN ext_locked_until TEXT',
 ];
 export async function ensurePosSchema(adapter) {
   let known = false;

@@ -90,7 +90,7 @@ if (window.top !== window.self) { try { window.top.location = window.location.hr
 const CONFIG = { API_URL: 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-pos', FIELD_URL: 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field', TZ: 'Asia/Jakarta', CURRENCY: 'IDR' };
 CONFIG.PHOTO_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-pos-photo';
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
-const APP_VERSION = 'sales-1.10.0';
+const APP_VERSION = 'sales-1.11.0';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -291,10 +291,22 @@ async function apiRaw(action, data, cred, opts = {}) {
   setBusy(1);
   try { return await apiRawInner(action, data, cred, opts); } finally { setBusy(-1); }
 }
+/** v84: this phone's device pass per account (`dev_trust`, given by the server after a login with the account's own PIN or
+ *  fingerprint; shared by every Khair app on this phone). Wrong PINs typed on a phone WITHOUT it lock only those phones out
+ *  — a stranger who knows the store key can no longer lock the staff out of their own phones. Not secret from its owner. */
+const TRUST = {
+  map() { try { const m = JSON.parse(localStorage.getItem('kpos.trust') || '{}'); return m && typeof m === 'object' && !Array.isArray(m) ? m : {}; } catch (e) { return {}; } },
+  get(u) { const k = String(u || '').trim().toLowerCase(); return (k && typeof this.map()[k] === 'string') ? this.map()[k] : ''; },
+  set(u, v) {
+    const k = String(u || '').trim().toLowerCase(); if (!k || typeof v !== 'string' || !v || v.length > 200) return;
+    try { const m = this.map(); if (m[k] === v) return; m[k] = v; const ks = Object.keys(m); if (ks.length > 40) delete m[ks[0]]; localStorage.setItem('kpos.trust', JSON.stringify(m)); } catch (e) { }
+  }
+};
 async function apiRawInner(action, data, cred, opts) {
   const body = { action, key: cred.key };
   if (cred.user) body.user = cred.user;
   if (cred.pin_hash) body.pin_hash = cred.pin_hash;
+  if (cred.user && TRUST.get(cred.user)) body.dev_trust = TRUST.get(cred.user);
   body.data = data || {};
   // v11: main-API requests (not the field workflow, not photos) say where this device is
   if (!FIELD_ACTIONS.includes(action) && !opts.photo && cred.user && action !== 'users' && action !== 'setup') { body.data = Object.assign({}, body.data, { device: devicePayload() }); DEV.lastMain = Date.now(); }
@@ -317,6 +329,7 @@ async function apiRawInner(action, data, cred, opts) {
   }
   if (res && (res.error === 'SERVER' || res.error === 'QUOTA')) throw serverDown(res);
   if (!res || res.ok !== true) { const err = new ApiError((res && res.error) || 'SERVER', res && res.message); err.res = res || null; throw err; }
+  if (res.dev_trust && cred.user) TRUST.set(cred.user, res.dev_trust); // the pass is always the signed-in account's own
   return res;
 }
 /** Authenticated call with the current session; BAD_PIN / BAD_KEY send the user back to login. */

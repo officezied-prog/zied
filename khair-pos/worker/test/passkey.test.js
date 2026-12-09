@@ -128,7 +128,8 @@ test('refused: a signed login sent again, another key, no fingerprint check, ano
   assert.equal((await post(e, open('Jihan', 'passkey_login', signed))).body.ok, true);
   const again = await post(e, open('Jihan', 'passkey_login', signed));
   assert.equal(again.body.error, 'PASSKEY_FAIL', 'the same signed login, sent a second time');
-  assert.equal(row(db, 'SELECT fail_count FROM pos_users WHERE id = 3').fail_count, 1);
+  // v84: refused from a phone that has no device pass for the account → the stranger's count (src/authgate.js)
+  assert.equal(row(db, 'SELECT ext_fail FROM pos_users WHERE id = 3').ext_fail, 1);
   const tries = [
     async (ch) => ({ ...(await thief.sign(ch)), cred_id: p.id }), // another phone's key under this passkey's id
     async (ch) => p.sign(ch, { flags: 0x01 }), // touched, but no fingerprint / face / screen-lock check
@@ -140,10 +141,10 @@ test('refused: a signed login sent again, another key, no fingerprint check, ano
     const r = await post(e, open('Jihan', 'passkey_login', await t(c.body.challenge)));
     assert.ok(['PASSKEY_FAIL', 'LOCKED'].includes(r.body.error), JSON.stringify(r.body));
   }
-  assert.ok(Date.parse(row(db, 'SELECT locked_until FROM pos_users WHERE id = 3').locked_until) > Date.now(), '5 refused → locked');
+  assert.ok(Date.parse(row(db, 'SELECT ext_locked_until FROM pos_users WHERE id = 3').ext_locked_until) > Date.now(), '5 refused → locked');
   assert.match(row(db, "SELECT summary FROM pos_activity WHERE level = 'danger'").summary, /Sidik jari \/ wajah ditolak .* 5 kali berturut-turut untuk akun Jihan/);
   const locked = await post(e, open('Jihan', 'passkey_begin'));
-  assert.equal(locked.body.error, 'LOCKED', 'a locked account opens with neither the PIN nor the fingerprint');
+  assert.equal(locked.body.error, 'LOCKED', 'a locked account opens with neither the PIN nor the fingerprint (on a phone without its pass)');
 });
 
 test('not counted: an expired challenge, a passkey removed meanwhile; a wrong store key costs no read at all', async () => {

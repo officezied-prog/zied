@@ -214,6 +214,16 @@ profit before / after; a price under cost is flagged without a % ("di bawah harg
 drops "| laba …" for every non-owner (the cost per `costOk()`); `approvalOut` strips a discount's `profit_*` / `margin_*` for every
 non-owner and tells the manager only `under_cost` (07 Oct she saw the profit; Khair Kasir's approval card shows the same note). Sales'
 `profit` / `line_profit`, `profit_loss` and the year report were already the owner's. Tests `worker/test/v83.test.js`.
+**v84 — a stranger's wrong PINs can no longer lock the staff out (owner 3.10.0, kasir 1.14.0, sales 1.11.0, gudang 1.1.2, Brad 1.3.3,
+server; owner 2026-12-09: «وانطلق في الحماية الآن»):** since v71 anyone with the store key could type wrong PINs on a name and lock
+that person out of every phone for up to 24 h. Now each phone gets a device pass after a login with the account's own PIN or
+fingerprint (`dev_trust` = HMAC of a server-only secret, table `pos_secret`, over `trust|id|pin_hash`; never via the master code; kept
+in localStorage `kpos.trust` per account, shared by the Khair apps, sent with every request of that account and as `X-Khair-Trust` on
+the photo GET). Wrong PINs from a request without the pass count on `ext_fail` / `ext_locked_until` (same tiers) and lock only phones
+without it; the phone's own typos still count on `fail_count` (`worker/src/authgate.js` `countWrong(…, { ext })`, `isTrusted`,
+`trustToken`; `passkey.js` too). The owner's "Buka kunci" (Pengaturan → Pengguna) now also shows for a PIN lock and clears both;
+a new PIN clears both. Bodies over 12 MB are refused (413) before being read. Tests `worker/test/v84.test.js`,
+`tests/device-pass.spec.js`, `tests-kasir/device-pass.spec.js`.
 **History cleaned (2026-10-23; owner chose «ب»: the repo stays public and free):** every branch and the `android` tag were rewritten once
 (git-filter-repo `--sensitive-data-removal`): the owner's full name, the owner's and the manager's personal WhatsApp numbers, the bank
 account, the old notes' store-key hints, the cold stores' agreed rates and a supplier's name are gone from every old version; the owner's

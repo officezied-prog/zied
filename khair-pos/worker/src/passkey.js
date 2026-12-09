@@ -13,7 +13,7 @@
 //    was lost, or a PIN someone saw, never keeps a way in.
 // Only the PUBLIC half of each key is kept (pos_passkeys); the checks are shared/passkey.js (KPasskey, also in the apps' demo).
 import { KPasskey } from './generated/passkey.gen.js';
-import { safeEqual, countWrong, lockedMsg } from './authgate.js';
+import { safeEqual, countWrong, lockedMsg, isTrusted } from './authgate.js';
 import { ensurePosSchema } from './core.js';
 
 export const PASSKEY_ROLES = ['owner', 'manager', 'akuntan', 'sales'];
@@ -37,7 +37,7 @@ const GONE = () => fail('PASSKEY_GONE', 'Sidik jari / wajah di perangkat ini sud
 async function findUser(adapter, name) {
   const n = str(name).toLowerCase();
   if (!n) return null;
-  const rows = await adapter.all('SELECT id, name, role, pin_hash, active, must_change, fail_count, locked_until FROM pos_users', []);
+  const rows = await adapter.all('SELECT * FROM pos_users', []); // v84: + ext_fail / ext_locked_until when they exist
   return rows.find((u) => active(u) && str(u.name).toLowerCase() === n) || null;
 }
 async function logSecurity(adapter, me, summary, level, nowMs) {
@@ -59,6 +59,10 @@ export async function passkeyOpen(adapter, text, env, { nowMs = Date.now(), rout
   const me = await findUser(adapter, b.user);
   if (!me || PASSKEY_ROLES.indexOf(str(me.role)) < 0) return { answer: NO_PASSKEY() };
   if (Date.parse(me.locked_until) > nowMs) return { answer: lockedMsg(str(me.locked_until), nowMs) };
+  // v84: a stranger's lock (src/authgate.js) refuses only a phone without this account's device pass
+  let trusted = null;
+  const trust = async () => (trusted === null ? (trusted = await isTrusted(adapter, me, b.dev_trust)) : trusted);
+  if (Date.parse(me.ext_locked_until) > nowMs && !(await trust())) return { answer: lockedMsg(str(me.ext_locked_until), nowMs) };
 
   if (str(b.action) === 'passkey_begin') {
     const rows = await adapter.all('SELECT cred_id FROM pos_passkeys WHERE user_id = ?', [me.id]);
@@ -73,7 +77,7 @@ export async function passkeyOpen(adapter, text, env, { nowMs = Date.now(), rout
   const ch = await KPasskey.readChallenge(env.STORE_KEY, KPasskey.challengeOf(d.client_data), nowMs);
   if (!ch || ch.uid !== Number(me.id)) return { answer: fail('PASSKEY_EXPIRED', 'Waktu habis. Coba sentuh lagi, atau masuk dengan PIN.') };
   const refuse = async (why) => {
-    const w = await countWrong(adapter, me, { nowMs, route, ip, why: 'Sidik jari / wajah ditolak (' + why + ')' });
+    const w = await countWrong(adapter, me, { nowMs, route, ip, why: 'Sidik jari / wajah ditolak (' + why + ')', ext: !(await trust()) });
     return { answer: w.refusal || fail('PASSKEY_FAIL', 'Sidik jari / wajah ditolak. Masuk dengan PIN.') };
   };
   if (ch.t <= (Number(row.last_t) || 0)) return refuse('dipakai ulang'); // a signed login sent a second time

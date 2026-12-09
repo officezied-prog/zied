@@ -52,7 +52,7 @@ test('by default the manager and the accountant see the purchase price (products
 test('a database in use before v81 that stored "off" is switched on once; the owner\'s later "off" stays; a new database is left alone', async () => {
   const old = seed();
   old.exec('CREATE TABLE IF NOT EXISTS pos_meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL DEFAULT 0)');
-  old.prepare("INSERT INTO pos_meta (k, v) VALUES ('schema:pos', ?)").run(POS_MIGRATIONS.length - 1); // v81 in, v82 not yet
+  old.prepare("INSERT INTO pos_meta (k, v) VALUES ('schema:pos', ?)").run(POS_MIGRATIONS.findIndex((q) => q.includes("skey = 'akuntan_sees_cost'"))); // v81 in, v82 not yet
   insert(old, 'pos_settings', { skey: 'akuntan_sees_cost', svalue: 'false' }); // saved under the old default
   _resetPosSchemaForTests();
   assert.equal(await costOf(old, 'Jihan'), 300000, 'switched on with the first request');
