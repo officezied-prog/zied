@@ -135,7 +135,7 @@ test('the owner corrects a cost: the total follows at once, the old price stays 
   await expect(page.locator('#ic-hist-table tr')).toHaveCount(2);
 });
 
-test('the accountant and the manager ask, the owner approves; no margin for them; nothing of the cost once the owner hides it', async ({ page }) => {
+test('the accountant asks, the manager approves (v87); no margin for them; nothing of the cost once the owner hides it', async ({ page }) => {
   await H.login(page); // the manager
   const db0 = await H.getDb(page), ajwa = H.productByName(db0, /Kurma Ajwa Al-Madinah/), want = ajwa.cost_price - 5000;
   await H.nav(page, 'inventaris');
@@ -149,17 +149,17 @@ test('the accountant and the manager ask, the owner approves; no margin for them
   await expect(page.locator('#ic-note')).toContainText('disetujui');
   await page.fill('#ic-cost', String(want)); await page.fill('#ic-reason', 'nota baru');
   await page.click('#ic-save');
-  await expect(page.locator('#ic-pending')).toContainText('Menunggu persetujuan pemilik');
+  await expect(page.locator('#ic-pending')).toContainText('Menunggu persetujuan manajer');
   const db1 = await H.getDb(page), ap = db1.approvals.filter(a => a.kind === 'price').pop();
   expect(db1.products.find(p => p.id === ajwa.id).cost_price).toBe(ajwa.cost_price); // nothing changed yet
-  expect([ap.status, ap.approver_role, ap.cashier]).toEqual(['pending', 'owner', 'Lestari']);
+  expect([ap.status, ap.approver_role, ap.cashier]).toEqual(['pending', 'manager', 'Lestari']);
   // the stock card opens for her too
   await H.closeModals(page);
   await page.click('#iv-tabs [data-tab="stok"]');
   await page.locator(`#iv-table tr[data-pid="${ajwa.id}"]`).click();
   await expect(page.locator('#gd-card-table')).toBeVisible();
   await H.closeModals(page);
-  await H.asUser(page, 'Pemilik', '1234', 'decide_approval', { request_id: ap.request_id, decision: 'approved' });
+  await H.asUser(page, 'Jihan', '2222', 'decide_approval', { request_id: ap.request_id, decision: 'approved' });
   await page.click('[data-act="iv-refresh"]');
   await expect(page.locator(`#iv-table tr[data-pid="${ajwa.id}"] [data-c="cost"]`)).toHaveText(H.rp(want));
   await page.click('#iv-tabs [data-tab="riwayat"]');

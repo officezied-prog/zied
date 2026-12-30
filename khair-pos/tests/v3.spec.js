@@ -1,7 +1,7 @@
 // v3: protected changes (void requests, price changes), expenses, annual report.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { rp, pct, SHOTS, jktToday, login, getDb, productByName, nav, addBySearch, checkoutSkip, closeModals, switchUser } = require('./helpers');
+const { rp, pct, SHOTS, jktToday, openApp, login, getDb, editDb, productByName, nav, addBySearch, checkoutSkip, closeModals, switchUser } = require('./helpers');
 
 const copyDb = async (from, to) => { const raw = await from.evaluate(() => localStorage.getItem('kmock.db')); await to.evaluate(r => localStorage.setItem('kmock.db', r), raw); };
 const ctxOpts = { viewport: { width: 1366, height: 768 }, serviceWorkers: 'block', permissions: ['clipboard-read', 'clipboard-write'] };
@@ -55,7 +55,8 @@ test('manager requests a void → cannot decide her own request → owner approv
   await octx.close();
 });
 
-test('manager changes the wholesale price directly; a cost change waits for the owner', async ({ page, browser }) => {
+test('manager changes the wholesale price directly; while the owner hides the costs, a cost change waits for him', async ({ page, browser }) => {
+  await openApp(page); await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v87: with costs shown she changes it herself (tests/v87.spec.js)
   await login(page, 'Jihan', '2222');
   const p = productByName(await getDb(page), /Ajwa/);
   await nav(page, 'products');
@@ -65,7 +66,7 @@ test('manager changes the wholesale price directly; a cost change waits for the 
   await page.fill('#pc-whole', '158.000');
   await page.fill('#pc-reason', 'Harga grosir disesuaikan');
   await page.click('#pc-save');
-  await expect(page.locator('.toast.ok').filter({ hasText: 'Harga' })).toHaveText('Harga diubah');
+  await expect(page.locator('.toast.ok').filter({ hasText: 'Harga' })).toHaveText('Harga diperbarui — perubahan ini sudah dikirim ke pemilik');
   let db = await getDb(page);
   expect(productByName(db, /Ajwa/)).toMatchObject({ wholesale_price: 158000, retail_price: p.retail_price, cost_price: p.cost_price });
   expect(db.approvals.slice(-1)[0]).toMatchObject({ kind: 'price', status: 'auto', decided_by: 'Jihan', ref: p.id });

@@ -155,3 +155,25 @@ test('rejected request shows the manager note; void and price requests respect c
   await expect(page.locator(`#myreq [data-req="${rid}"]`)).toContainText('Hutang lama belum lunas');
   await H.shot(page, 'phone-13-my-requests');
 });
+
+// v87 (owner 2026-12-30: «وأي تغييرات في الأسعار ترسل إلى المدير ليتم الموافقة»): the manager decides a cost too, but Khair Kasir never holds
+// costs: there the request shows no number and cannot be decided blindly — she decides it in her own app.
+test('a request with a cost price is not decided in Khair Kasir: no number, no buttons; a selling price is', async ({ page }) => {
+  await H.login(page, 'Jihan', '2222');
+  await page.evaluate(() => {
+    const db = JSON.parse(localStorage.getItem('kmock.db')), p = db.products.find(x => /Ajwa/.test(x.name));
+    const ap = (id, changes) => ({ request_id: id, client_id: '', created_at: new Date().toISOString(), cashier: 'Lestari', customer_id: 0, customer_name: '', customer_debt_before: 0, total: 0, debt_amount: 0, summary: p.name, status: 'pending', decided_by: '', decided_at: '', note: '', kind: 'price', ref: p.id, approver_role: 'manager', payload: JSON.stringify({ changes, product_name: p.name, reason: 'nota baru' }) });
+    db.approvals.push(ap('APCOST', { cost_price: { from: 123456, to: 134567 } }), ap('APSELL', { retail_price: { from: p.retail_price, to: 181000 } }));
+    localStorage.setItem('kmock.db', JSON.stringify(db));
+  });
+  await page.evaluate(() => pollApprovals());
+  await page.click('#tb-appr');
+  const cost = page.locator('.apr-card[data-req="APCOST"]'), sell = page.locator('.apr-card[data-req="APSELL"]');
+  await expect(cost).toContainText('Putuskan di aplikasi manajer');
+  await expect(cost).not.toContainText(/123|134/);
+  await expect(cost.locator('[data-d="approved"]')).toBeDisabled(); await expect(cost.locator('[data-d="rejected"]')).toBeDisabled();
+  expect(await page.evaluate(() => JSON.stringify(AP.list))).not.toMatch(/123456|134567/);
+  await sell.locator('[data-d="approved"]').click();
+  await expect(sell).toHaveCount(0);
+  expect(H.productByName(await H.getDb(page), /Ajwa/).retail_price).toBe(181000);
+});

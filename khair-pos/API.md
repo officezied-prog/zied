@@ -193,7 +193,7 @@ by someone allowed to).
 | action | who | data | response |
 |---|---|---|---|
 | `request_void` | any | `{invoice_no, reason}` | `request_id, approval` (kind `void`; approver_role `mgr_akuntan` for today's sale, `owner` for an earlier day's — v36) |
-| `change_price` | any | `{product_id, retail_price?, wholesale_price?, cost_price?, reason}` (only the fields that change) | applied directly if the caller may: `applied: true, product`; else `applied: false, request_id, approval` |
+| `change_price` | any | `{product_id, retail_price?, wholesale_price?, cost_price?, reason}` (only the fields that change) | applied directly if the caller may (v87: the owner; the manager, a cost too while she sees costs): `applied: true, product, owner_told`; else `applied: false, request_id, approval, approver_role` (the manager; a cost while costs are hidden from her: the owner) |
 | `decide_approval` | owner/manager (`approver_role` respected) | `{request_id, decision, note, invoice_no?}` — for kind `void` send `invoice_no: approval.ref` | `approval` (+ `sale` when a void was executed, + `product` when a price was applied, + `stock` when an `opname` count was applied) |
 | `list_approvals` | owner/manager | – | `approvals: [pending...]`, each with `can_decide: bool` |
 
@@ -922,8 +922,20 @@ Owner, manager, accountant (a cashier: `FORBIDDEN`). Read only, counted as repor
   `koreksi` (a corrected note). Whoever does not see costs: `FORBIDDEN`.
 - Table `pos_cost_log`: one row per change of `pos_products.cost_price`, written in the same batch as the product (`logCosts` in `done()`,
   `backend/process.js`), whatever caused it. Filled once with the older changes made by hand (`pos_approvals` kind `price`).
-- `change_price` with only `cost_price` is now allowed to the accountant who sees costs: like the manager's, it waits for the owner's approval;
+- `change_price` with only `cost_price` is now allowed to the accountant who sees costs: it waits for an approval (since v87 the manager's; her own change applies at once);
   the owner's own change applies at once.
 - `pos_sales.voided_at`: the moment a sale was cancelled (older ones: from their approval / the activity log, else the sale's day).
 - `import_products`: a changed `stock` of an existing product writes a `PENYESUAIAN STOK` row (note "Impor produk (CSV)", cost 0: no gain or
   loss in the profit).
+
+## Price changes, older products, stock below 0 (v87, 2026-12-30)
+
+- `save_product` on an existing product checks only the fields that changed: a name, barcode, category, unit, supplier, size, weight or pack
+  set-up left exactly as stored is accepted as it is (products imported before the rules existed), so a price can always be entered.
+- `change_price`: see the table. `decide_approval` of kind `price`: the owner, or the manager (a cost change only while
+  `akuntan_sees_cost` is on); the accountant no longer decides prices. Both answers carry `owner_told: true` when the owner got a copy.
+- Notices (`pos_activity`, kind `notifikasi`) may carry `detail`: `{"k":"price","pid":<product id>,"cost":true|false}` or `{"k":"minus"}`. A
+  notice by `Sistem` also reaches the person whose action caused it. `bootstrap.notifications`: the 40 newest, plus the 40 newest price
+  ones, with only the last "sudah dikirim ke pemilik".
+- `bootstrap` (any role) asks the manager about active products with a stock below 0: one notice for the new ones, again after 7 days; the
+  setting `neg_told` (`{product id: day}`) is the server's own and never leaves it.

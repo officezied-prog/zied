@@ -164,7 +164,7 @@ CONFIG.PHOTO_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khai
 CONFIG.FIELD_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field';
 CONFIG.ATT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-att';
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
-const APP_VERSION = '3.12.0';
+const APP_VERSION = '3.13.0';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -2655,16 +2655,17 @@ async function saveExpense() {
 }
 
 /* ========== Price change (with approval) ========== */
+const FIRST_PRICE = 'Harga pertama (barang lama)'; // v87: a product that had no price yet needs no reason — written like this in the history
 function openPriceChange(p) {
-  const own = isOwner();
+  const own = isOwner(), see = canSeeCost(); // v87: the manager changes the cost herself; only while the owner hides costs it still waits for him
   const el = openModal({
     title: t('price.title'), cls: 'narrow',
-    body: `<p style="margin-top:0"><b>${esc(p.name)}</b><br><span class="small muted">${esc(t('price.now'))}: ${esc(t('eceran'))} ${fmtRp(p.retail_price)} · ${esc(t('grosir'))} ${fmtRp(p.wholesale_price)}${own ? ` · ${esc(t('cost'))} ${fmtRp(p.cost_price)}` : ''}</span></p>
+    body: `<p style="margin-top:0"><b>${esc(p.name)}</b><br><span class="small muted">${esc(t('price.now'))}: ${esc(t('eceran'))} ${fmtRp(p.retail_price)} · ${esc(t('grosir'))} ${fmtRp(p.wholesale_price)}${see ? ` · ${esc(t('cost'))} ${fmtRp(p.cost_price)}` : ''}</span></p>
       <div class="grid2"><div class="field"><label class="f" for="pc-retail">${esc(t('retail_price'))}</label><input class="input num" id="pc-retail" inputmode="numeric" value="${esc(fmtNum(p.retail_price))}"></div>
       <div class="field"><label class="f" for="pc-whole">${esc(t('wholesale_price'))}</label><input class="input num" id="pc-whole" inputmode="numeric" value="${esc(fmtNum(p.wholesale_price))}"></div></div>
-      <div class="field"><label class="f" for="pc-cost">${esc(own ? t('cost_price') : t('price.cost_req'))}</label><input class="input num" id="pc-cost" inputmode="numeric" value="${own ? esc(fmtNum(p.cost_price)) : ''}" placeholder="${own ? '' : esc(t('price.cost_ph'))}"></div>
+      <div class="field"><label class="f" for="pc-cost">${esc(see ? t('cost_price') : t('price.cost_req'))}</label><input class="input num" id="pc-cost" inputmode="numeric" value="${see ? esc(fmtNum(p.cost_price)) : ''}" placeholder="${see ? '' : esc(t('price.cost_ph'))}"></div>
       <div class="field"><label class="f" for="pc-reason">${esc(t('reason'))} *</label><input class="input" id="pc-reason" placeholder="${esc(t('price.reason_ph'))}"></div>
-      <p class="small muted">${esc(S.role === 'kasir' ? t('price.hint_kasir') : S.role === 'manager' ? t('price.hint_manager') : t('price.hint_owner'))}</p>
+      <p class="small muted">${esc(S.role === 'kasir' ? t('price.hint_kasir') : S.role === 'manager' ? t(see ? 'price.hint_manager' : 'price.hint_manager_hidden') : t('price.hint_owner'))}</p>
       <div id="pc-res"></div><div class="red" id="pc-err" role="alert"></div>`,
     foot: `<button class="btn" data-act="modal-close">${esc(t('cancel'))}</button><button class="btn primary" id="pc-save">${esc(S.role === 'kasir' ? t('price.send') : t('save'))}</button>`
   });
@@ -2674,15 +2675,16 @@ function openPriceChange(p) {
     const r = $('#pc-retail', el).value.trim(), w = $('#pc-whole', el).value.trim(), c = $('#pc-cost', el).value.trim();
     if (r !== '' && moneyVal(r) !== int(p.retail_price)) data.retail_price = moneyVal(r);
     if (w !== '' && moneyVal(w) !== int(p.wholesale_price)) data.wholesale_price = moneyVal(w);
-    if (c !== '' && (!own || moneyVal(c) !== int(p.cost_price))) data.cost_price = moneyVal(c);
+    if (c !== '' && (!see || moneyVal(c) !== int(p.cost_price))) data.cost_price = moneyVal(c);
     if (!('retail_price' in data) && !('wholesale_price' in data) && !('cost_price' in data)) { err.textContent = t('price.nothing'); return; }
+    if (!data.reason && ['retail_price', 'wholesale_price', 'cost_price'].every(f => !(f in data) || p[f] === undefined || int(p[f]) === 0) && (see || !('cost_price' in data))) data.reason = FIRST_PRICE;
     if (!data.reason) { err.textContent = t('required') + ': ' + t('reason'); $('#pc-reason', el).focus(); return; }
     $('#pc-save', el).disabled = true; err.textContent = '';
     try {
       const res = await api('change_price', data);
       if (res.applied) {
         upsertLocal(S.products, res.product); applyData({ products: S.products }); applyPendingStockFor(p.id); saveCache();
-        closeModal(); toast(t('price.applied'), 'ok');
+        closeModal(); toast(res.owner_told ? t('price.owner_told') : t('price.applied'), 'ok', res.owner_told ? 5000 : undefined);
         if (S.view === 'products') drawProducts();
       } else {
         $('#pc-res', el).innerHTML = `<div class="exit-box perlu_cek" id="pc-pending"><div class="st">${esc(t('price.pending'))}</div><div>${esc(t('apr.request_id'))}: <b>${esc(res.request_id)}</b></div></div>`;
@@ -3024,7 +3026,7 @@ function computeAttention(d) {
   const stale = isApprover() ? (S.openShifts || []).filter(x => x.shift_date < T) : (S.shift && S.shift.shift_date < T ? [S.shift] : []);
   stale.forEach(x => items.push({ key: 'stale-' + x.shift_id, level: 'err', icon: 'cash', text: t('att.stale', { name: x.cashier, date: fmtDate(x.shift_date) }), go: isOwner() ? 'reports' : 'kas', kasRep: isOwner() }));
   const neg = S.products.filter(p => p.active !== false && num(p.stock) < 0), low = S.products.filter(p => p.active !== false && num(p.stock) >= 0 && isLow(p));
-  if (neg.length) items.push({ key: 'neg', level: 'err', icon: 'box', text: t('att.neg', { n: neg.length }), go: 'products', low: true });
+  if (neg.length) items.push({ key: 'neg', level: 'err', icon: 'box', text: t('att.neg', { n: neg.length }), go: 'inventaris', iv: 'minus' });
   if (low.length) items.push({ key: 'low', level: 'warn', icon: 'box', text: t('att.low', { n: low.length }), go: 'products', low: true });
   return items;
 }
@@ -3069,14 +3071,16 @@ function laterAttention() {
   const dp = isOwner() ? d1Pct(D1.u) : 0; // v38: near the free daily server allowance
   if (dp >= 0.6) items.push({ key: 'd1', level: dp >= 0.85 ? 'err' : 'warn', icon: 'activity', text: t('att.d1', { p: Math.round(dp * 100) }), go: 'settings' });
   const nC = isOwner() ? invChgUnread().length : 0;
+  const nP = isOwner() ? priceNews().length : 0; // v87: every price change / request / decision of the others
+  if (nP) items.push({ key: 'price', level: 'warn', icon: 'tag', text: t('att.price', { n: nP }), go: 'price-news', top: true }); // first on Beranda: «عندما أفتح التطبيق أجد فيها المعلومات كلها»
   if (nC) items.push({ key: 'invchg', level: 'err', icon: 'clip', text: t('att.invchg', { n: nC }), go: 'invchg' });
   return items;
 }
 function attentionHTML(items, limit) {
   items = attOpen(items); // v38: closed / answered notices leave the list
-  if (limit) { const lv = x => (x.level === 'err' ? 0 : x.level === 'warn' ? 1 : 2); items = items.slice().sort((a, b) => lv(a) - lv(b)); } // v66: the urgent (red) ones first on Beranda
+  if (limit) { const lv = x => (x.top ? -1 : x.level === 'err' ? 0 : x.level === 'warn' ? 1 : 2); items = items.slice().sort((a, b) => lv(a) - lv(b)); } // v66: the urgent (red) ones first on Beranda
   if (!items.length) return `<div class="muted" style="padding:6px 2px">${ic('check')} ${esc(t('att.none'))}</div>`;
-  return `<div class="list">${items.slice(0, limit || items.length).map(x => `<div class="nt-wrap" data-nt-row="${esc(attNid(x))}"><button class="li att ${x.level}" data-act="att-go" data-go="${x.go}" data-key="${esc(x.key)}" ${x.low ? 'data-low="1"' : ''} ${x.daily ? 'data-daily="1"' : ''} ${x.tab ? `data-tab="${x.tab}"` : ''} ${x.kasRep ? 'data-kasrep="1"' : ''} style="min-height:48px;padding:8px 12px">${ic(x.icon)}<div class="grow t" style="font-weight:600">${esc(x.text)}</div><span class="muted">›</span></button>${ntActs(attNid(x), { text: x.text, actor: x.who || '' })}</div>`).join('')}</div>`;
+  return `<div class="list">${items.slice(0, limit || items.length).map(x => `<div class="nt-wrap" data-nt-row="${esc(attNid(x))}"><button class="li att ${x.level}" data-act="att-go" data-go="${x.go}" data-key="${esc(x.key)}" ${x.iv ? `data-iv="${x.iv}"` : ''} ${x.low ? 'data-low="1"' : ''} ${x.daily ? 'data-daily="1"' : ''} ${x.tab ? `data-tab="${x.tab}"` : ''} ${x.kasRep ? 'data-kasrep="1"' : ''} style="min-height:48px;padding:8px 12px">${ic(x.icon)}<div class="grow t" style="font-weight:600">${esc(x.text)}</div><span class="muted">›</span></button>${ntActs(attNid(x), { text: x.text, actor: x.who || '' })}</div>`).join('')}</div>`;
 }
 function renderNavDots() {
   const b = $('#nav [data-view="orders"]'); if (!b) return;
@@ -3096,9 +3100,9 @@ function openBell() {
   if (unread.length) { ATT.notifs.forEach(x => x.read = true); store.set('notifs', ATT.notifs); updateBell(); }
 }
 function bellBody() {
-  const res = ATT.notifs.filter(x => !ntHandled('r:' + x.id)).slice(0, 15), srv = ntServerOpen(); // v38
+  const res = ATT.notifs.filter(x => !ntHandled('r:' + x.id)).slice(0, 15), srv = ntServerOpen(), srvP = srv.filter(ntIsPrice); // v38, v87
   return `<h3 style="margin:0 0 8px;font-size:15px">${esc(t('att.title'))}</h3><div id="bell-att">${attentionHTML(ATT.items)}</div>
-      ${srv.length ? `<h3 style="margin:16px 0 8px;font-size:15px">${esc(t('nt.section'))}</h3><div class="list" id="bell-srv">${srv.map(ntServerRowHTML).join('')}</div>` : ''}
+      ${srv.length ? `<h3 style="margin:16px 0 8px;font-size:15px">${esc(t('nt.section'))}</h3><div class="list" id="bell-srv">${srv.filter(a => !ntIsPrice(a)).concat(srvP.slice(0, 3)).sort((x, y) => String(y.at).localeCompare(String(x.at))).map(ntServerRowHTML).join('')}</div>${srvP.length > 3 ? `<button class="btn sm" style="margin-top:8px" data-act="att-go" data-go="price-news" id="bell-price-all">${esc(t('att.price', { n: srvP.length }))} ›</button>` : ''}` : ''}
       <h3 style="margin:16px 0 8px;font-size:15px">${esc(t('notif.results'))}</h3><div class="list" id="bell-notifs">${res.length ? res.map(x => `<div class="li nt-li" data-nt-row="${esc('r:' + x.id)}" style="min-height:0;padding:8px 12px;${x.read ? '' : 'border-color:var(--accent)'}"><span class="badge ${x.ok ? 'green' : 'red'}">${esc(x.ok ? '✓' : '✕')}</span><div class="grow"><div class="t" style="font-weight:600">${esc(x.text)}</div><div class="s">${esc(fmtDateTime(new Date(x.at).toISOString()))}</div></div>${ntActs('r:' + x.id, { text: x.text, at: new Date(x.at).toISOString(), actor: x.by || '' })}</div>`).join('') : `<div class="muted">${esc(t('notif.none'))}</div>`}</div>`;
 }
 setInterval(() => { if (document.hidden) return; refreshAttention(); checkMyRequests(); if (store.get('order_updates', []).length) flushOrderUpdates(); }, 240000);
@@ -3995,12 +3999,18 @@ RENDER.products = function () {
 };
 /** v52: goods shown loose are sold by weight — priced per kg / gram / ons (as the server). */
 const looseUnit = u => ['kg', 'kilo', 'g', 'gr', 'gram', 'ons'].includes(String(u || '').trim().toLowerCase());
+/* v87 (owner 2026-12-30: «بعض الأصناف لا يمكن إدخال تسعيرتها، وهي أصناف قديمة»): the cost list stopped at 600 of ~1.900 products (Produk at
+   400) without a word, so the others could not be found. Every product list now says how many it shows and goes on with one tap. */
+const LM = {};
+const listMax = (id, base) => LM[id] || base;
+const listMoreHTML = (id, total, base) => total > listMax(id, base) ? `<div class="row wrap" style="gap:10px;margin:10px 0" data-list-more="${id}"><button class="btn" data-act="list-more" data-l="${id}" data-b="${base}">${esc(t('list.more', { n: fmtNum(Math.min(base, total - listMax(id, base))) }))}</button><span class="small muted">${esc(t('list.shown', { a: fmtNum(listMax(id, base)), n: fmtNum(total) }))}</span></div>` : '';
+function listMore(id, base) { LM[id] = listMax(id, base) + base; ({ pr: drawProducts, hm: drawCostList, gd: gdDrawListRows, gs: gsDrawRows, iv: ivDrawStok })[id](); }
 function drawProducts() {
   const own = isOwner();
   let list = filterProducts(PR.q, PR.cat, { includeInactive: own && PR.inactive });
   if (PR.low) list = list.filter(isLow);
   if (PR.ksHid && canKasirShow()) list = list.filter(p => p.kasir_hide === true);
-  const shown = list.slice(0, 400), ks = canKasirShow();
+  const shown = list.slice(0, listMax('pr', 400)), ks = canKasirShow();
   $('#pr-list').innerHTML = `<p class="muted small">${esc(t('n_products', { n: list.length }))}</p>
     <div class="tbl-wrap"><table class="tbl" id="prod-table"><thead><tr>
       <th>${esc(t('product'))}</th><th class="hide-phone">${esc(t('category'))}</th>
@@ -4015,7 +4025,7 @@ function drawProducts() {
       <td class="r num"><b class="${isLow(p) || prodExpState(p) === 'expired' || prodExpState(p) === 'soon' ? 'red' : ''}">${fmtQty(p.stock)}</b><div class="small muted">min ${fmtQty(p.min_stock)}</div>${prodExpBadge(p)}</td>
       ${ks ? `<td>${isMatProd(p) ? '' : `<button class="ks-chip ${p.kasir_hide === true ? '' : 'on'}" data-act="ks-toggle" data-id="${esc(p.id)}" aria-pressed="${p.kasir_hide !== true}" aria-label="${esc(t('ks.col_hint'))} ${esc(p.name)}">${p.kasir_hide === true ? '☐' : '☑'} <span>${esc(t(p.kasir_hide === true ? 'ks.off' : 'ks.on'))}</span></button>`}</td>` : ''}
       <td class="r" style="white-space:nowrap">${(own || S.role === 'manager') && looseUnit(p.unit) ? `<button class="btn xs ${p.loose === true ? 'primary' : ''}" data-act="loose-toggle" data-id="${esc(p.id)}" aria-pressed="${p.loose === true}" title="${esc(t('loose.title'))}">⚖ ${esc(t('loose.btn'))}</button> ` : ''}${isApprover() ? `<button class="icon-btn sm" data-act="prod-photo" data-id="${esc(p.id)}" title="${esc(t('img.title'))}" aria-label="${esc(t('img.title'))}">${ic('camera')}</button> ` : ''}${own || S.role === 'manager' ? `<button class="btn xs" data-act="stock-adj" data-id="${esc(p.id)}">${esc(t('prod.adjust'))}</button>` : ''}${own || isAudit() ? '' : `${S.role === 'manager' ? ' ' : ''}<button class="btn xs" data-act="price-change" data-id="${esc(p.id)}">${ic('tag')} ${esc(t('price.title'))}</button>`}</td>
-    </tr>`).join('') || `<tr><td colspan="8" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
+    </tr>`).join('') || `<tr><td colspan="8" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>${listMoreHTML('pr', list.length, 400)}`;
 }
 /* v81 (staff 2026-12-08: «there is no list of product purchase prices (harga modal) … after inputting incoming goods, the purchase price
    does not appear»): "Daftar harga modal" — every product's cost (the weighted average the goods-in keeps), its last goods-in (date,
@@ -4036,12 +4046,12 @@ function drawCostList() {
   const rows = hmRows(), zero = S.products.filter(p => p.active !== false && !(int(p.cost_price) > 0)).length, own = canSeeMargin(); // v83: the margin column is the owner's
   $('#hm-sum').textContent = t('hm.sum', { n: rows.length, z: zero });
   box.innerHTML = `${HMC.err ? `<div class="notice red small">${esc(HMC.err)}</div>` : ''}<div class="tbl-wrap"><table class="tbl" id="hm-table"><thead><tr><th>${esc(t('product'))}</th><th class="r">${esc(t('hm.cost'))}</th><th>${esc(t('hm.last'))}</th><th class="r">${esc(t('eceran'))}</th>${own ? `<th class="r">${esc(t('hm.margin'))}</th>` : ''}<th></th></tr></thead><tbody>
-    ${rows.slice(0, 600).map(r => `<tr data-pid="${esc(r.p.id)}" class="${r.cost > 0 ? '' : 'hm-zero'}"><td><b>${esc(r.p.name)}</b><div class="small muted">${esc(r.p.sku || '—')} · ${esc(r.p.unit || 'pcs')}</div></td>
+    ${rows.slice(0, listMax('hm', 400)).map(r => `<tr data-pid="${esc(r.p.id)}" class="${r.cost > 0 ? '' : 'hm-zero'}"><td><b>${esc(r.p.name)}</b><div class="small muted">${esc(r.p.sku || '—')} · ${esc(r.p.unit || 'pcs')}</div></td>
       <td class="r num" data-c="cost">${r.cost > 0 ? fmtRp(r.cost) : `<span class="badge red">${esc(t('hm.no_cost'))}</span>`}</td>
       <td class="small" data-c="last">${r.lp ? `<b class="num">${fmtRp(r.lp.cost_price)}</b> · ${esc(fmtDate(r.lp.purchase_date))}<div class="muted">${esc(r.lp.supplier || '—')}</div>` : HMC.last ? `<span class="muted">${esc(t('hm.no_in'))}</span>` : '…'}</td>
       <td class="r num" data-c="sell">${r.sell ? fmtRp(r.sell) : '—'}${!own && r.margin !== null && r.margin < 0 ? `<div class="small red" data-under-cost>${esc(t('hm.under'))}</div>` : ''}</td>
       ${own ? `<td class="r num ${r.margin !== null && r.margin < 0 ? 'red' : ''}" data-c="margin">${r.margin === null ? '—' : fmtPct(r.margin)}</td>` : ''}
-      <td class="r"><button class="btn sm" data-act="iv-cost" data-id="${esc(r.p.id)}" aria-label="${esc(t('iv.edit'))} ${esc(r.p.name)}">${ic('edit')} ${esc(t('iv.edit'))}</button></td></tr>`).join('') || `<tr><td colspan="${own ? 6 : 5}" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
+      <td class="r"><button class="btn sm" data-act="iv-cost" data-id="${esc(r.p.id)}" aria-label="${esc(t('iv.edit'))} ${esc(r.p.name)}">${ic('edit')} ${esc(t('iv.edit'))}</button></td></tr>`).join('') || `<tr><td colspan="${own ? 6 : 5}" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>${listMoreHTML('hm', rows.length, 400)}`;
 }
 async function ivCostTab(el) {
   el.innerHTML = `<p class="small muted" style="margin-top:0">${esc(t('hm.hint'))} <b>${esc(t('iv.edit'))}</b>: ${esc(ivCostNote())}</p>
@@ -4138,6 +4148,10 @@ function openProductEditor(p, after, opts = {}) {
   const pfHint = () => { if (rf && rq) sizeHint($('#pf-rq-hint', el), rq, prodById(rf.value), pfPack()); };
   if (rf) rf.onchange = () => { const o = rf.selectedOptions[0]; $('#pf-rq-unit', el).textContent = o && o.dataset.unit || '—'; pfHint(); };
   if (rq) { rq.oninput = pfHint; pfHint(); }
+  // v87: a product imported long ago keeps a name / barcode / category / supplier (or a pack set-up) the rules refuse; what was not
+  // touched is not checked again, so its price can always be entered (as the server)
+  const start = {}; ['name', 'sku', 'category', 'unit', 'supplier', 'repack_from', 'repack_qty'].forEach(k => { start[k] = val(k).trim(); });
+  const kept = (...ks) => !!p.id && ks.every(k => val(k).trim() === start[k]);
   $('#pf-save', el).onclick = async () => {
     const expNone = $('#pf-exp_none', el) ? $('#pf-exp_none', el).checked : false;
     const data = {
@@ -4148,7 +4162,8 @@ function openProductEditor(p, after, opts = {}) {
       exp_none: expNone, exp_date: expNone ? '' : val('exp_date').trim(), loose: $('#pf-loose', el) ? $('#pf-loose', el).checked : undefined,
       repack_from: Number(val('repack_from')) || 0, repack_qty: 0
     };
-    if (data.repack_from) { // v72: "1 kg" → 0.04 karung; a content that does not match the names is refused (as the server)
+    if (data.repack_from && num(p.repack_qty) > 0 && kept('name', 'unit', 'repack_from', 'repack_qty')) data.repack_qty = p.repack_qty; // v87
+    else if (data.repack_from) { // v72: "1 kg" → 0.04 karung; a content that does not match the names is refused (as the server)
       const se = sizeEval(prodById(data.repack_from), { name: data.name, unit: data.unit }, val('repack_qty'));
       if (se.err) { $('#pf-err', el).textContent = t('prod.repack_qty') + ': ' + se.err; $('#pf-repack_qty', el).focus(); return; }
       data.repack_qty = se.size;
@@ -4158,7 +4173,7 @@ function openProductEditor(p, after, opts = {}) {
       if (!data.category) { $('#pf-err', el).textContent = t('newp.need_cat'); $('#pf-category', el).focus(); return; }
       if (!data.size && !data.weight) { $('#pf-err', el).textContent = t('newp.need_size'); $('#pf-size', el).focus(); return; }
     }
-    if (data.loose && !looseUnit(data.unit)) { $('#pf-err', el).textContent = t('loose.unit'); $('#pf-unit', el).focus(); return; }
+    if (data.loose && !looseUnit(data.unit) && !(p.loose === true && kept('unit'))) { $('#pf-err', el).textContent = t('loose.unit'); $('#pf-unit', el).focus(); return; }
     if (data.repack_from && !(data.repack_qty > 0)) { $('#pf-err', el).textContent = t('required') + ': ' + t('prod.repack_qty'); $('#pf-repack_qty', el).focus(); return; }
     // v73 (owner 2026-10-22: «عند إدخال … أي بضاعة جديدة هل يمكن … إعادة التعبئة أم لا؟ يجب أن يجيب عنها الموظف»): answered for a new
     // product (a pack made from a bulk is itself not repacked)
@@ -4168,11 +4183,11 @@ function openProductEditor(p, after, opts = {}) {
     if (p.id) data.id = p.id; else data.stock = qtyVal(val('stock'));
     const err = $('#pf-err', el);
     if (!data.name) { err.textContent = t('required') + ': ' + t('name'); return; }
-    if (!ruleOk.pname(data.name)) { err.textContent = t('rule.pname'); $('#pf-name', el).focus(); return; }
-    if (data.sku && !ruleOk.sku(data.sku)) { err.textContent = t('rule.sku'); $('#pf-sku', el).focus(); return; }
-    if (data.category && !ruleOk.pname(data.category)) { err.textContent = t('rule.pname'); return; }
-    if (data.supplier && !ruleOk.pname(data.supplier)) { err.textContent = t('rule.pname'); return; }
-    if (data.sku && S.products.some(x => x.sku === data.sku && x.id != p.id)) { err.textContent = t('prod.sku_used'); return; }
+    if (!kept('name') && !ruleOk.pname(data.name)) { err.textContent = t('rule.pname'); $('#pf-name', el).focus(); return; }
+    if (data.sku && !kept('sku') && !ruleOk.sku(data.sku)) { err.textContent = t('rule.sku'); $('#pf-sku', el).focus(); return; }
+    if (data.category && !kept('category') && !ruleOk.pname(data.category)) { err.textContent = t('rule.pname'); return; }
+    if (data.supplier && !kept('supplier') && !ruleOk.pname(data.supplier)) { err.textContent = t('rule.pname'); return; }
+    if (data.sku && !kept('sku') && S.products.some(x => x.sku === data.sku && x.id != p.id)) { err.textContent = t('prod.sku_used'); return; }
     const btn = $('#pf-save', el); btn.disabled = true; err.textContent = '';
     try {
       const r = await api('save_product', data);
@@ -4202,6 +4217,7 @@ function openStockAdjust(p) {
       upsertLocal(S.products, r.product); applyData({ products: S.products }); applyPendingStockFor(p.id); saveCache();
       closeModal(); toast(t('saved'), 'ok');
       if (S.view === 'products') drawProducts();
+      if (S.view === 'inventaris') { IV.cache = {}; RENDER.inventaris(); } // v87
       if (modalOpen() && $('#pf', topModal())) { closeModal(); openProductEditor(prodById(p.id)); }
     } catch (e) { $('#sa-err', el).textContent = errMsg(e); $('#sa-save', el).disabled = false; }
   };
@@ -5382,7 +5398,7 @@ Object.assign(I18N.id, {
   'apr.kind_mismatch': 'Selisih barang masuk {no}', 'apr.mm_counted': 'Dihitung', 'apr.mm_note': 'Di nota', 'apr.mm_hint': 'Barang sudah masuk stok sesuai hitungan penerima; setujui untuk menandai sudah diperiksa.', 'apr.kind_member': 'Daftar member: {name}',
   'price.title': 'Ubah harga', 'price.now': 'Sekarang', 'price.old': 'Lama', 'price.new': 'Baru', 'price.cost_req': 'Harga modal baru (perlu persetujuan pemilik)', 'price.cost_ph': 'kosongkan jika tidak berubah',
   'price.reason_ph': 'mis. harga supplier naik', 'price.hint_kasir': 'Perubahan harga dari kasir dikirim sebagai permintaan ke pemilik/manajer.',
-  'price.hint_manager': 'Harga eceran & grosir langsung berlaku. Harga modal perlu persetujuan pemilik.', 'price.hint_owner': 'Semua perubahan langsung berlaku dan tercatat.',
+  'price.hint_manager': 'Langsung berlaku; pemilik otomatis mendapat pemberitahuan lengkap.', 'price.hint_manager_hidden': 'Harga eceran & grosir langsung berlaku. Harga modal perlu persetujuan pemilik.', 'price.owner_told': 'Harga diperbarui — perubahan ini sudah dikirim ke pemilik', 'price.hint_owner': 'Semua perubahan langsung berlaku dan tercatat.',
   'price.send': 'Kirim permintaan', 'price.nothing': 'Tidak ada harga yang berubah.', 'price.applied': 'Harga diubah', 'price.pending': 'Menunggu persetujuan',
   'void.request': 'Minta pembatalan', 'void.req_confirm': 'Minta pembatalan nota {inv}? Tulis alasannya. Nota hari ini: manajer atau akuntan menyetujui; nota hari sebelumnya: hanya pemilik.', 'void.requested': 'Permintaan pembatalan {id} terkirim ke manajer / akuntan', 'void.requested_owner': 'Nota lama: permintaan pembatalan {id} terkirim ke pemilik — hanya pemilik yang menyetujui', 'void.old_badge': 'Nota lama ({date}) — hanya pemilik yang menyetujui', 'apr.own_req': 'Permintaan Anda — diputuskan orang lain',
   'void.done_title': 'Transaksi dibatalkan', 'void.remake_q': 'Nota {inv} sudah dibatalkan. Buat ulang transaksi dengan barang yang sama (nota baru)?', 'void.remake': 'Buat ulang transaksi',
@@ -5401,7 +5417,7 @@ Object.assign(I18N.ar, {
   'apr.kind_mismatch': 'فرق في بضاعة واردة {no}', 'apr.mm_counted': 'المعدود', 'apr.mm_note': 'في الفاتورة', 'apr.mm_hint': 'دخلت البضاعة للمخزون حسب عدّ المستلم؛ الموافقة تعني أنه تمت المراجعة.', 'apr.kind_member': 'تسجيل عضو: {name}',
   'price.title': 'تغيير السعر', 'price.now': 'الحالي', 'price.old': 'القديم', 'price.new': 'الجديد', 'price.cost_req': 'سعر التكلفة الجديد (يحتاج موافقة المالك)', 'price.cost_ph': 'اتركه فارغًا إن لم يتغير',
   'price.reason_ph': 'مثلًا: ارتفع سعر المورّد', 'price.hint_kasir': 'تغيير السعر من الكاشير يُرسل طلبًا إلى المالك أو المديرة.',
-  'price.hint_manager': 'سعر التجزئة والجملة يُطبَّق مباشرة. سعر التكلفة يحتاج موافقة المالك.', 'price.hint_owner': 'كل التغييرات تُطبَّق مباشرة وتُسجَّل.',
+  'price.hint_manager': 'يُطبَّق مباشرة، ويصل المالكَ إشعارٌ كامل تلقائيًا.', 'price.hint_manager_hidden': 'سعر التجزئة والجملة يُطبَّق مباشرة. سعر التكلفة يحتاج موافقة المالك.', 'price.owner_told': 'تم تغيير السعر — أُرسل هذا التعديل إلى المالك', 'price.hint_owner': 'كل التغييرات تُطبَّق مباشرة وتُسجَّل.',
   'price.send': 'إرسال الطلب', 'price.nothing': 'لم يتغير أي سعر.', 'price.applied': 'تم تغيير السعر', 'price.pending': 'بانتظار الموافقة',
   'void.request': 'طلب إلغاء', 'void.req_confirm': 'طلب إلغاء الفاتورة {inv}؟ اكتب السبب. فاتورة اليوم: يوافق المدير أو المحاسب؛ فاتورة يوم سابق: المالك فقط.', 'void.requested': 'أُرسل طلب الإلغاء {id} إلى المدير / المحاسب', 'void.requested_owner': 'فاتورة قديمة: أُرسل طلب الإلغاء {id} إلى المالك — لا يوافق عليه إلا المالك', 'void.old_badge': 'فاتورة قديمة ({date}) — لا يوافق عليها إلا المالك', 'apr.own_req': 'طلبك — يقرّره شخص آخر',
   'void.done_title': 'أُلغيت العملية', 'void.remake_q': 'أُلغيت الفاتورة {inv}. هل تريد إعادة إنشاء العملية بنفس الأصناف (فاتورة جديدة)؟', 'void.remake': 'إعادة إنشاء العملية',
@@ -5421,7 +5437,7 @@ Object.assign(I18N.id, {
   'brand.all': 'Semua', 'brand.eceran': 'Khair Mart (eceran)', 'brand.grosir': 'Khair Grosir (grosir)',
   'home.avg': 'Rata-rata / struk', 'home.top': 'Produk terlaris', 'home.hourly': 'Transaksi & omzet per jam', 'home.tx': 'transaksi', 'home.all': 'Semua', 'home.channels': 'Kanal penjualan', 'home.cashiers': 'Per kasir', 'home.live': 'Langsung', 'home.live_hint': 'Penjualan hari ini diperbarui otomatis setiap 30 detik.', 'home.updated': 'diperbarui {time}',
   'att.title': 'Perlu perhatian', 'att.none': 'Semua aman, tidak ada yang perlu dicek.', 'att.approvals': '{n} permintaan menunggu persetujuan', 'att.exit': '{n} penjualan besar belum ada foto keluar',
-  'att.diff': '{n} tutup kasir dengan selisih (total {amount})', 'att.stale': 'Kasir {name} belum ditutup sejak {date}', 'att.neg': '{n} produk stok minus', 'att.low': '{n} produk stok menipis',
+  'att.diff': '{n} tutup kasir dengan selisih (total {amount})', 'att.stale': 'Kasir {name} belum ditutup sejak {date}', 'att.neg': '{n} produk stok di bawah 0 — cari sebabnya', 'att.price': '{n} kabar perubahan harga', 'pn.title': 'Perubahan harga', 'pn.hint': 'Setiap permintaan, persetujuan dan perubahan harga 7 hari terakhir: barang, harga lama dan baru, siapa dan alasannya.', 'pn.close_all': 'Tutup semua', 'pn.none': 'Tidak ada kabar harga baru', 'pn.hist': 'Riwayat harga modal', 'nt.open': 'Lihat', 'list.more': 'Tampilkan {n} lagi', 'list.shown': 'Tampil {a} dari {n} barang', 'att.low': '{n} produk stok menipis',
   'notif.title': 'Notifikasi', 'notif.results': 'Hasil permintaan saya', 'notif.none': 'Belum ada.', 'notif.approved': '{label} disetujui {name}', 'notif.rejected': '{label} ditolak {name}',
   'notif.void': 'Pembatalan {inv}', 'notif.price': 'Ubah harga {name}',
   'ch.title': 'Kanal', 'ch.toko': 'Toko', 'ch.whatsapp': 'WhatsApp', 'ch.shopee': 'Shopee', 'ch.tiktok': 'TikTok', 'ch.tokopedia': 'Tokopedia', 'ch.web': 'Web', 'ch.lainnya': 'Lainnya',
@@ -5443,7 +5459,7 @@ Object.assign(I18N.ar, {
   'brand.all': 'الكل', 'brand.eceran': 'خير مارت (تجزئة)', 'brand.grosir': 'خير جملة (جملة)',
   'home.avg': 'متوسط الفاتورة', 'home.top': 'الأكثر مبيعًا', 'home.hourly': 'العمليات والمبيعات بالساعة', 'home.tx': 'عملية', 'home.all': 'الكل', 'home.channels': 'قنوات البيع', 'home.cashiers': 'حسب الكاشير', 'home.live': 'مباشر', 'home.live_hint': 'مبيعات اليوم تُحدَّث تلقائيًا كل ٣٠ ثانية.', 'home.updated': 'آخر تحديث {time}',
   'att.title': 'يحتاج انتباه', 'att.none': 'كل شيء على ما يرام.', 'att.approvals': '{n} طلبات بانتظار الموافقة', 'att.exit': '{n} مبيعات كبيرة بلا صورة خروج',
-  'att.diff': '{n} إغلاقات صندوق بفرق (الإجمالي {amount})', 'att.stale': 'صندوق {name} لم يُغلق منذ {date}', 'att.neg': '{n} منتجات مخزونها سالب', 'att.low': '{n} منتجات مخزونها منخفض',
+  'att.diff': '{n} إغلاقات صندوق بفرق (الإجمالي {amount})', 'att.stale': 'صندوق {name} لم يُغلق منذ {date}', 'att.neg': '{n} منتجات مخزونها أقل من 0 — ابحث عن السبب', 'att.price': '{n} أخبار عن تغيير الأسعار', 'pn.title': 'تغييرات الأسعار', 'pn.hint': 'كل طلب وموافقة وتغيير سعر في آخر 7 أيام: الصنف، السعر القديم والجديد، مَن قام به والسبب.', 'pn.close_all': 'إغلاق الكل', 'pn.none': 'لا توجد أخبار أسعار جديدة', 'pn.hist': 'سجل أسعار التكلفة', 'nt.open': 'عرض', 'list.more': 'عرض {n} أخرى', 'list.shown': 'يظهر {a} من {n} صنف', 'att.low': '{n} منتجات مخزونها منخفض',
   'notif.title': 'الإشعارات', 'notif.results': 'نتائج طلباتي', 'notif.none': 'لا شيء بعد.', 'notif.approved': 'وافق {name} على {label}', 'notif.rejected': 'رفض {name} {label}',
   'notif.void': 'إلغاء {inv}', 'notif.price': 'تغيير سعر {name}',
   'ch.title': 'القناة', 'ch.toko': 'المتجر', 'ch.whatsapp': 'واتساب', 'ch.shopee': 'Shopee', 'ch.tiktok': 'تيك توك', 'ch.tokopedia': 'Tokopedia', 'ch.web': 'الموقع', 'ch.lainnya': 'أخرى',
@@ -5727,7 +5743,7 @@ const ACT = {
   'lead-photos': el => openShopPhotosO(el.dataset.shop),
   'prod-photo': el => openProductPhoto(prodById(el.dataset.id)),
   'bell': () => openBell(),
-  'att-go': el => { if (el.closest('.modal-bg')) closeModal(true); if (el.dataset.go === 'tamper') { openTamperShots(''); return; } if (el.dataset.low) PR.low = true; if (el.dataset.tab) GD.tab = el.dataset.tab; if (el.dataset.daily) { RP.mode = 'daily'; DR.date = today(); } if (el.dataset.kasrep) RP.mode = 'kas'; /* v36: the owner has no drawer page — drawer reports instead */ go(el.dataset.go); },
+  'att-go': el => { if (el.closest('.modal-bg')) closeModal(true); if (el.dataset.go === 'tamper') { openTamperShots(''); return; } if (el.dataset.go === 'price-news') { openPriceNews(); return; } if (el.dataset.iv) ivShow(el.dataset.iv); if (el.dataset.low) PR.low = true; if (el.dataset.tab) GD.tab = el.dataset.tab; if (el.dataset.daily) { RP.mode = 'daily'; DR.date = today(); } if (el.dataset.kasrep) RP.mode = 'kas'; /* v36: the owner has no drawer page — drawer reports instead */ go(el.dataset.go); },
   'shift-open': () => promptOpenShift(),
   'cash-move': el => openCashMove(el.dataset.type),
   'shift-close': el => openCloseShift(el.dataset.cashier),
@@ -5887,7 +5903,8 @@ const ACT = {
     } catch (e) { toast(errMsg(e), 'err'); el.disabled = false; }
   },
   'prod-edit': (el, e) => { if (e.target.closest('[data-act="stock-adj"],[data-act="prod-photo"],[data-act="loose-toggle"]')) return; openProductEditor(prodById(el.dataset.id)); },
-  'stock-adj': el => openStockAdjust(prodById(el.dataset.id)),
+  'stock-adj': el => { if (el.closest('#gd-card-modal')) closeModal(true); openStockAdjust(prodById(el.dataset.id)); }, // v87: also from the stock card
+  'list-more': el => listMore(el.dataset.l, Number(el.dataset.b)),
 
   /* purchases */
   'pu-add': el => puAdd(prodById(el.dataset.id)),
@@ -6235,15 +6252,16 @@ function gdDrawListRows() {
       <td data-col="status">${gdBadge(r.status)}${r.exp ? ' ' + gdExpBadge(r.exp.days) : ''}</td>
       <td class="r num" data-col="days">${GD.d30 ? esc(gdDaysTxt(r.days)) : '…'}</td>
       <td class="r num" data-col="reorder">${r.reorder ? `<b>+${fmtNum(r.reorder)}</b> <span class="small muted">${esc(r.p.unit || '')}</span>` : '<span class="muted">—</span>'}</td></tr>`;
-  let groupsHTML = '';
+  let groupsHTML = '', groupsMax = 0;
   if (ctx && !((GD.group === 'abc' && !GD.d30))) {
     const gm = new Map();
     rows.forEach(r => { const g = gdGroupOf(r, ctx); if (!gm.has(g.k)) gm.set(g.k, { g, rows: [] }); gm.get(g.k).rows.push(r); });
-    groupsHTML = [...gm.values()].sort((a, b) => a.g.o - b.g.o || String(a.g.label).localeCompare(String(b.g.label))).map(x => `<tbody data-group="${esc(x.g.k)}">${gdGroupHead(x.g, x.rows, own)}${x.rows.slice(0, 400).map(rowHTML).join('')}</tbody>`).join('');
+    groupsMax = Math.max(0, ...[...gm.values()].map(x => x.rows.length));
+    groupsHTML = [...gm.values()].sort((a, b) => a.g.o - b.g.o || String(a.g.label).localeCompare(String(b.g.label))).map(x => `<tbody data-group="${esc(x.g.k)}">${gdGroupHead(x.g, x.rows, own)}${x.rows.slice(0, listMax('gd', 400)).map(rowHTML).join('')}</tbody>`).join('');
   }
   box.innerHTML = `<p class="muted small" id="gd-count">${esc(waitYear ? t('gd.loading_year') : t('gd.n_items', { n: fmtNum(rows.length) }))}${ctx && GD.group === 'abc' ? ' · ' + esc(t('gd.abc_hint')) : ''}</p>
     <div class="tbl-wrap"><table class="tbl" id="gd-table" data-grouped="${groupsHTML ? GD.group : ''}"><thead><tr><th>${esc(t('product'))}</th><th class="r">${esc(t('gd.col_total'))}</th><th class="r">${esc(t('gd.col_gudang'))}</th><th class="r">${esc(t('gd.col_rak'))}</th><th class="r hide-phone">${esc(t('gd.min'))}</th><th>${esc(t('gd.status'))}</th><th class="r">${esc(t('gd.days_left'))}</th><th class="r">${esc(t('gd.reorder'))}</th></tr></thead>
-    ${groupsHTML || `<tbody>${rows.slice(0, 400).map(rowHTML).join('') || `<tr><td colspan="8" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody>`}</table></div>`;
+    ${groupsHTML || `<tbody>${rows.slice(0, listMax('gd', 400)).map(rowHTML).join('') || `<tr><td colspan="8" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody>`}</table></div>${listMoreHTML('gd', groupsHTML ? groupsMax : rows.length, 400)}`;
 }
 
 /* ---- Kedaluwarsa ---- */
@@ -6311,7 +6329,7 @@ function openStockCard(p, days = 30) {
       <div class="toolbar"><div class="chips" id="gdc-range">${[7, 30, 90, 365].map(n => `<button class="chip" data-n="${n}" ${n === days ? 'autofocus' : ''}>${esc(n === 365 ? t('gd.one_year') : t('gd.days', { n }))}</button>`).join('')}</div>
         <label class="f" style="margin:0">${esc(t('from'))} <input class="input" type="date" id="gdc-from" min="${addDays(T, -364)}" max="${T}" style="width:auto"></label></div>
       <div id="gdc-body"><div class="empty">${esc(t('loading'))}</div></div>`,
-    foot: `<button class="btn" id="gdc-csv" disabled>${ic('upload')} ${esc(t('gd.csv'))}</button><button class="btn primary" data-act="modal-close">${esc(t('close'))}</button>`
+    foot: `${isApprover() ? `<button class="btn" data-act="stock-adj" data-id="${esc(p.id)}">${esc(t('prod.adjust'))}</button>` : ''}<button class="btn" id="gdc-csv" disabled>${ic('upload')} ${esc(t('gd.csv'))}</button><button class="btn primary" data-act="modal-close">${esc(t('close'))}</button>`
   });
   const draw = async () => {
     $('#gdc-from', el).value = C.from;
@@ -6847,7 +6865,7 @@ function actGroup(a) {
 const actSeen = () => store.get('act_seen', '');
 function actUnread() {
   const seen = Date.parse(actSeen()) || 0;
-  return (ACTV.recent || []).filter(a => (Date.parse(a.at) || 0) > seen && String(a.user).toLowerCase() !== String(S.user).toLowerCase() && !ntHandled('a:' + a.act_id)); // v38
+  return (ACTV.recent || []).filter(a => (Date.parse(a.at) || 0) > seen && String(a.user).toLowerCase() !== String(S.user).toLowerCase() && !ntIsPrice(a) && !ntHandled('a:' + a.act_id)); // v38; v87: price news have their own item
 }
 function updateActBadge() {
   const b = $('#tb-act'); if (!b) return;
@@ -6986,7 +7004,7 @@ function drawActivity() {
   const sel = $('#act-user');
   if (sel) { const users = [...new Set(ACTV.data.map(a => a.user))].sort(); sel.innerHTML = `<option value="">${esc(t('act.all_users'))}</option>` + users.map(u => `<option ${ACTV.user === u ? 'selected' : ''}>${esc(u)}</option>`).join(''); }
   const q = norm(ACTV.q);
-  const list = ACTV.data.filter(a => (!ACTV.group || actGroup(a) === ACTV.group) && (!ACTV.user || a.user === ACTV.user) && (!q || norm(`${a.summary} ${a.user} ${a.ref} ${t('ak.' + a.kind)}`).includes(q)));
+  const list = ACTV.data.filter(a => !ntIsPrice(a) /* v87: a copy of the 'harga' line beside it */ && (!ACTV.group || actGroup(a) === ACTV.group) && (!ACTV.user || a.user === ACTV.user) && (!q || norm(`${a.summary} ${a.user} ${a.ref} ${t('ak.' + a.kind)}`).includes(q)));
   const warn = list.filter(a => a.level === 'warn').length;
   box.innerHTML = `<p class="muted small" id="act-count">${esc(t('act.count', { n: fmtNum(list.length), w: fmtNum(warn) }))}</p>
     ${list.length ? `<div class="act-list" id="act-list">${list.slice(0, 500).map(a => { const g = actGroup(a); return `<div class="act-row ${a.level === 'warn' ? 'warn' : ''}" data-kind="${esc(a.kind)}" data-level="${esc(a.level)}" data-group="${g}">
@@ -12066,13 +12084,28 @@ function ntServerOpen() {
   const me = String(S.user || '').toLowerCase(), seen = {}, out = [];
   const mine = a => a && a.act_id && a.kind === 'notifikasi' && String(a.ref || '').split(',').includes(S.role) && String(a.user || '').toLowerCase() !== me;
   (S.notices || []).concat(isOwner() ? (ACTV.recent || []) : []).forEach(a => { if (mine(a) && !seen[a.act_id]) { seen[a.act_id] = 1; out.push(a); } });
-  return out.filter(a => !ntHandled('a:' + a.act_id)).sort((x, y) => String(y.at).localeCompare(String(x.at))).slice(0, 30);
+  // v87: a day of price changes does not push the other notices out: at most 40 of them beside the 30 others (all of them: cost history)
+  const open = out.filter(a => !ntHandled('a:' + a.act_id)).sort((x, y) => String(y.at).localeCompare(String(x.at))), price = open.filter(ntIsPrice).slice(0, 40), rest = open.filter(a => !ntIsPrice(a)).slice(0, 30);
+  return open.filter(a => price.includes(a) || rest.includes(a));
 }
+const ntIsPrice = a => ntDetail(a).k === 'price';
 function bellCount() { return attOpen(ATT.items).length + ATT.notifs.filter(x => !x.read && !ntHandled('r:' + x.id)).length + ntServerOpen().length; }
 function ntServerRowHTML(a) {
   const id = 'a:' + a.act_id;
-  return `<div class="li nt-li" data-nt-row="${esc(id)}" style="min-height:0;padding:8px 12px"><span class="badge ${a.level === 'warn' ? 'amber' : 'blue'}">!</span><div class="grow"><div class="t" style="font-weight:600">${esc(a.summary)}</div><div class="s">${esc(fmtDateTime(a.at))} · ${esc(a.user)}</div></div>${ntActs(id, ntActInfo(a))}</div>`;
+  return `<div class="li nt-li" data-nt-row="${esc(id)}" style="min-height:0;padding:8px 12px"><span class="badge ${a.level === 'warn' ? 'amber' : 'blue'}">!</span><div class="grow"><div class="t" style="font-weight:600">${esc(a.summary)}</div><div class="s">${esc(fmtDateTime(a.at))} · ${esc(a.user)}</div></div>${ntOpenHTML(a)}${ntActs(id, ntActInfo(a))}</div>`;
 }
+/* v87 (owner 2026-12-30: «وترسل لي نسخة أنا. عندما أفتح التطبيق أجد فيها المعلومات كلها»): what a notice is about (its detail): a price change
+   opens the product's price, a stock below 0 the list of them. "Harga" on Beranda gathers the price news of the last 7 days. */
+const ntDetail = a => { try { return JSON.parse(a.detail || '{}') || {}; } catch (e) { return {}; } };
+function ntOpenHTML(a) {
+  const d = ntDetail(a);
+  if (d.k === 'minus' || (d.k === 'price' && prodById(d.pid) && (d.cost ? canSeeCost() : isApprover()))) return `<button class="btn xs" data-act="nt-open" data-k="${d.k}" data-cost="${d.cost ? 1 : ''}" data-id="${esc(d.pid || '')}">${esc(t('nt.open'))}</button>`;
+  return '';
+}
+const priceNews = () => ntServerOpen().filter(ntIsPrice);
+function openPriceNews() { openModal({ title: t('pn.title'), id: 'price-news', body: `<div id="pn-body">${priceNewsHTML()}</div>`, foot: `<button class="btn" data-act="pn-close-all">${esc(t('pn.close_all'))}</button><button class="btn" data-act="pn-hist">${esc(t('pn.hist'))}</button><button class="btn primary" data-act="modal-close">${esc(t('close'))}</button>` }); }
+function priceNewsHTML() { const l = priceNews(); return `<p class="small muted" style="margin-top:0">${esc(t('pn.hint'))}</p>${l.length ? `<div class="list">${l.map(ntServerRowHTML).join('')}</div>` : `<div class="empty">${esc(t('pn.none'))}</div>`}`; }
+function ivShow(which) { IV.tab = 'stok'; IV.which = which; IV.q = ''; IV.cat = ''; }
 const NT_DOC_RE = /\b(?:\d{2}\/\d{2}\/\d{4}\/\d{4}\/\d+|KM\d{6}-[A-Z0-9]{3,}|PB-[A-Z0-9-]{4,}|[A-Z]{2,4}-\d[\w-]{2,})\b/;
 function ntActInfo(a) {
   const roleRef = /^(owner|manager|kasir|sales|akuntan)(,|$)/.test(String(a.ref || ''));
@@ -12094,9 +12127,10 @@ function ntActs(id, info) {
 }
 function ntRefreshViews() {
   if (!S.inApp) return;
-  ATT.items = ATT.items.filter(x => !['tamper', 'act', 'daily', 'opname-due', 'invchg'].includes(x.key)).concat(laterAttention()); // counts of the activity / invoice-change items
+  ATT.items = ATT.items.filter(x => !['tamper', 'act', 'daily', 'opname-due', 'invchg', 'd1', 'price'].includes(x.key)).concat(laterAttention()); // counts of the activity / invoice-change items
   updateBell(); updateActBadge();
   const bb = $('#bell-body'); if (bb) bb.innerHTML = bellBody();
+  const pn = $('#pn-body'); if (pn) pn.innerHTML = priceNewsHTML(); // v87
   if (S.view === 'home') drawAttention();
   if (S.view === 'activity' && ACTV.data) drawActivity();
   if (S.view === 'invchg' && IC.data) drawInvChg();
@@ -12127,7 +12161,7 @@ function ntPeople() {
   return list.sort((a, b) => a.name.localeCompare(b.name));
 }
 /** v71 security: a notice text without cost prices or margins ("cost_price 150000→160000", "| laba 12% → 8% (Rp … → Rp …)"). */
-const ntSafeText = x => String(x || '').replace(/cost_price -?\d+→-?\d+/g, 'cost_price (rahasia)').replace(/ ?\| ?laba -?[\d.,]+% → -?[\d.,]+%( \(Rp -?\d+ → Rp -?\d+\))?/g, '');
+const ntSafeText = x => String(x || '').replace(/harga modal Rp [\d.]+ → Rp [\d.]+( \(stok -?[\d.]+, nilai Rp [\d.]+ → Rp [\d.]+\))?/g, 'harga modal (rahasia)').replace(/cost_price -?\d+→-?\d+/g, 'cost_price (rahasia)').replace(/ ?\| ?laba -?[\d.,]+% → -?[\d.,]+%( \(Rp -?\d+ → Rp -?\d+\))?/g, '');
 function ntReplyOpen(id) {
   const info = ntS().reg[id] || {}, people = ntPeople(), me = String(S.user || '').toLowerCase(), actor = String(info.actor || '');
   const hit = actor && actor.toLowerCase() !== me ? people.find(p => p.name.toLowerCase() === actor.toLowerCase()) : null;
@@ -12163,13 +12197,21 @@ function ntReplyOpen(id) {
 }
 Object.assign(ACT, {
   'nt-reply': el => ntReplyOpen(el.dataset.ntId),
-  'nt-close': el => ntClose([el.dataset.ntId])
+  'nt-close': el => ntClose([el.dataset.ntId]),
+  'nt-open': el => {
+    closeModal(true);
+    if (el.dataset.k === 'minus') { ivShow('minus'); go('inventaris'); return; }
+    const p = prodById(el.dataset.id); if (!p) return;
+    if (el.dataset.cost) openCostEdit(p); else openPriceChange(p);
+  },
+  'pn-close-all': () => ntClose(priceNews().map(a => 'a:' + a.act_id)),
+  'pn-hist': () => { closeModal(true); IV.tab = 'riwayat'; go('inventaris'); }
 });
 (function ntCss() {
   if (document.getElementById('nt-css')) return;
   const st = document.createElement('style'); st.id = 'nt-css';
   st.textContent = '.nt-wrap{display:flex;flex-wrap:wrap;align-items:center;gap:6px}.nt-wrap>.li{flex:1 1 220px}'
-    + '.nt-acts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;flex:0 0 auto}.nt-li{flex-wrap:wrap}'
+    + '.nt-acts{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;flex:0 0 auto}.nt-li{flex-wrap:wrap}#bell-srv .nt-li>.grow,#pn-body .nt-li>.grow{flex:1 1 80%}'
     + '.nt-mark{font-size:12px;font-weight:600;border-radius:999px;padding:2px 8px;white-space:nowrap}.nt-mark.r{background:var(--ok-l,#dcfce7);color:var(--ok,#15803d)}.nt-mark.c{background:var(--border,#e2e8f0);color:var(--muted,#64748b)}'
     + '.nt-quote{border-inline-start:3px solid var(--accent,#0a7d4b);background:var(--bg2,rgba(10,125,75,.06));border-radius:6px;padding:6px 10px;margin-bottom:12px;white-space:pre-wrap;word-break:break-word}'
     + '.act-row .nt-acts{margin-inline-start:auto}.nt-cell{white-space:nowrap}';
@@ -12314,7 +12356,7 @@ function gsDrawRows() {
       ${laba != null ? `<div class="kpi" data-kpi="gs-profit"><div class="k">${esc(t('gs.sum_profit'))}</div><div class="v num">${fmtRp(laba)}</div></div>` : ''}</div>
     ${GS.capped ? `<p class="small amber" id="gs-capped">${esc(t('gs.max_year'))}</p>` : ''}
     <div class="tbl-wrap"><table class="tbl" id="gs-table"><thead><tr><th>${esc(t('product'))}</th><th class="r">${esc(t('gs.col_sold'))}</th><th class="r">${esc(t('gs.col_omzet'))}</th><th class="r hide-phone">${esc(t('gs.col_inv'))}</th><th class="r hide-phone">${esc(t('gs.col_day'))}</th><th class="r hide-phone">${esc(t('gs.col_stock'))}</th></tr></thead>
-    <tbody>${list.slice(0, 400).map(rowHTML).join('') || `<tr><td colspan="6" class="empty" id="gs-none">${esc(t('gs.none'))}</td></tr>`}</tbody></table></div>`;
+    <tbody>${list.slice(0, listMax('gs', 400)).map(rowHTML).join('') || `<tr><td colspan="6" class="empty" id="gs-none">${esc(t('gs.none'))}</td></tr>`}</tbody></table></div>${listMoreHTML('gs', list.length, 400)}`;
 }
 Object.assign(ACT, {
   'gs-preset': el => { GS.preset = el.dataset.p; GS.open = ''; GS.capped = false; if (GS.preset !== 'custom') [GS.from, GS.to] = gsRange(GS.preset); gsFixRange(); const f = $('#gs-from'), to = $('#gs-to'); if (f) { f.value = GS.from; to.value = GS.to; } gsDrawRows(); },
@@ -12867,7 +12909,7 @@ function ivDrawStok() {
   box.style.opacity = '';
   $('#iv-err').innerHTML = IV.err ? `<div class="notice red small">${esc(t('iv.err', { e: IV.err }))}</div>` : '';
   if (!IV.data) { $('#iv-sum').textContent = ''; $('#iv-cats').innerHTML = ''; box.innerHTML = IV.err ? '' : `<div class="empty">${esc(t('loading'))}</div>`; return; }
-  const D = IV.data, rows = ivRows(), see = canSeeCost() && D.see_cost !== false, past = D.to < today(), unit = p => p.unit || 'pcs', LIMIT = 500;
+  const D = IV.data, rows = ivRows(), see = canSeeCost() && D.see_cost !== false, past = D.to < today(), unit = p => p.unit || 'pcs', LIMIT = listMax('iv', 400);
   const sg = v => !v ? '<span class="muted">0</span>' : v > 0 ? '+' + fmtQty(v) : '−' + fmtQty(-v), n0 = v => num(v) ? fmtQty(v) : '<span class="muted">0</span>';
   const parts = r => [['kemas', r.kemas], ['adj', r.adj], ['retur', r.retur]].filter(x => num(x[1])).map(x => `${t('iv.o_' + x[0])} ${num(x[1]) > 0 ? '+' : '−'}${fmtQty(Math.abs(x[1]))}`).join(' · ');
   $('#iv-sum').textContent = `${t('iv.sum', { n: fmtNum(rows.length), p: ivPeriod(D.from, D.to), o: ivOutlet() })} · ${t('iv.made', { d: fmtDateTime(D.at) })}${past && see ? ' · ' + t('iv.past') : ''}`;
@@ -12877,7 +12919,7 @@ function ivDrawStok() {
       <td class="r num" data-c="other">${sg(other)}${parts(r) ? `<div class="small muted">${esc(parts(r))}</div>` : ''}</td><td class="r num" data-c="close"><b class="${num(r.close) < 0 ? 'red' : ''}">${fmtQty(r.close)}</b></td><td class="small">${esc(unit(p))}</td>
       ${see ? `<td class="r num" data-c="cost">${cost > 0 ? fmtRp(cost) : `<span class="badge red">${esc(t('hm.no_cost'))}</span>`}</td><td class="r num" data-c="value"><b>${cost > 0 ? fmtRp(value) : '—'}</b></td>` : ''}</tr>`).join('') || `<tr><td colspan="10" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody>
     ${see && rows.length ? `<tfoot><tr class="gd-bal"><td colspan="8"><b>${esc(t('iv.total', { n: fmtNum(rows.length) }))}</b><div class="num show-phone"><b><bdi>${fmtRp(sum(rows, x => x.value))}</bdi></b></div></td><td colspan="2" class="r num"><b id="iv-total">${fmtRp(sum(rows, x => x.value))}</b></td></tr></tfoot>` : ''}</table></div>
-    ${rows.length > LIMIT ? `<p class="small muted">${esc(t('iv.more', { a: fmtNum(LIMIT), n: fmtNum(rows.length) }))}</p>` : ''}<p class="small muted">${esc(t('iv.hint'))}</p>`;
+    ${listMoreHTML('iv', rows.length, 400)}<p class="small muted">${esc(t('iv.hint'))}</p>`;
   // the value per category, as it is now
   const o = ivNow(), cats = [...o.cats].sort((a, b) => b[1].v - a[1].v);
   $('#iv-cats').innerHTML = !see ? '' : `<details class="panel" id="iv-bycat" style="margin-top:12px"><summary class="ph" style="cursor:pointer;padding:12px 14px"><b>${esc(t('iv.bycat'))}</b></summary><div class="pb" style="padding:0 14px 12px"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>${esc(t('category'))}</th><th class="r">${esc(t('iv.k_items'))}</th><th class="r">${esc(t('iv.c_value'))}</th><th class="r">%</th></tr></thead><tbody>
@@ -12904,7 +12946,7 @@ async function ivExcel() {
 }
 
 /* ---- Ubah harga modal ---- */
-const ivCostNote = () => t(isOwner() ? 'iv.e_owner' : 'iv.e_ask');
+const ivCostNote = () => t(isOwner() ? 'iv.e_owner' : S.role === 'manager' ? 'iv.e_mgr' : 'iv.e_ask'); // v87: hers at once (the owner gets a copy); the accountant asks the manager
 /** A changed cost everywhere it is shown: the product, the reports already read, the total. */
 function ivCostChanged(product) {
   upsertLocal(S.products, product); applyData({ products: S.products }); applyPendingStockFor(product.id); saveCache();
@@ -12924,12 +12966,12 @@ function openCostEdit(p) {
       <p style="margin:0 0 10px">${esc(t('iv.e_now'))}: <b class="num" id="ic-now">${cost > 0 ? fmtRp(cost) : esc(t('hm.no_cost'))}</b></p>
       <div class="field"><label class="f" for="ic-cost">${esc(t('iv.e_new'))} *</label><input class="input num" id="ic-cost" inputmode="numeric" autocomplete="off">
         ${lp && int(lp.cost_price) !== cost ? `<button type="button" class="btn xs" id="ic-last" style="margin-top:6px">${esc(t('iv.e_last', { v: fmtRp(lp.cost_price), d: fmtDate(lp.purchase_date) }))}</button>` : ''}</div>
-      <div class="field"><label class="f" for="ic-reason">${esc(t('reason'))} *</label><input class="input" id="ic-reason" maxlength="200" placeholder="${esc(t('iv.e_reason_ph'))}"></div>
+      <div class="field"><label class="f" for="ic-reason">${esc(t('reason'))}${cost > 0 ? ' *' : ''}</label><input class="input" id="ic-reason" maxlength="200" placeholder="${esc(t('iv.e_reason_ph'))}"></div>
       <div class="notice small" id="ic-effect" hidden></div>
       <p class="small muted" id="ic-note">${esc(ivCostNote())}</p>
       <div id="ic-res"></div><div class="red" id="ic-err" role="alert"></div>
       <h3 style="margin:14px 0 6px;font-size:15px">${esc(t('iv.e_hist'))}</h3><div id="ic-hist"><div class="small muted">${esc(t('loading'))}</div></div>`,
-    foot: `<button class="btn" data-act="modal-close">${esc(t('close'))}</button><button class="btn primary" id="ic-save">${esc(t(isOwner() ? 'save' : 'iv.e_send'))}</button>`
+    foot: `<button class="btn" data-act="modal-close">${esc(t('close'))}</button><button class="btn primary" id="ic-save">${esc(t(isApprover() ? 'save' : 'iv.e_send'))}</button>`
   });
   const inp = $('#ic-cost', el), eff = $('#ic-effect', el), err = $('#ic-err', el);
   const effect = () => {
@@ -12950,14 +12992,14 @@ function openCostEdit(p) {
   hist();
   const save = $('#ic-save', el);
   save.onclick = async () => {
-    const c = moneyVal(inp.value), reason = $('#ic-reason', el).value.trim();
+    const c = moneyVal(inp.value), reason = $('#ic-reason', el).value.trim() || (cost > 0 ? '' : FIRST_PRICE);
     if (!(c > 0)) { err.textContent = t('iv.e_need'); inp.focus(); return; }
     if (c === cost) { err.textContent = t('price.nothing'); inp.focus(); return; }
     if (!reason) { err.textContent = `${t('required')}: ${t('reason')}`; $('#ic-reason', el).focus(); return; }
     save.disabled = true; err.textContent = '';
     try {
       const res = await api('change_price', { product_id: p.id, cost_price: c, reason });
-      if (res.applied) { ivCostChanged(res.product); closeModal(); toast(t('iv.e_done', { v: fmtRp(ivNow().value) }), 'ok', 5000); }
+      if (res.applied) { ivCostChanged(res.product); closeModal(); toast(t('iv.e_done', { v: fmtRp(ivNow().value) }) + (res.owner_told ? ' · ' + t('price.owner_told') : ''), 'ok', 6000); }
       else {
         $('#ic-res', el).innerHTML = `<div class="exit-box perlu_cek" id="ic-pending"><div class="st">${esc(t('iv.e_sent'))}</div><div>${esc(t('apr.request_id'))}: <b>${esc(res.request_id)}</b></div></div>`;
         save.hidden = true; inp.disabled = true; trackMyRequest(res.request_id, 'price', t('notif.price', { name: p.name }));
@@ -13011,12 +13053,12 @@ Object.assign(I18N.id, {
   'iv.sum': '{n} barang · {p} · Outlet {o}', 'iv.past': 'stok akhir periode × harga modal sekarang', 'iv.err': 'Laporan tidak bisa dibaca: {e}',
   'iv.c_outlet': 'Outlet', 'iv.c_open': 'Stok awal', 'iv.c_in': 'Masuk', 'iv.c_sold': 'Terjual', 'iv.c_other': 'Lainnya ±', 'iv.c_close': 'Stok akhir', 'iv.c_unit': 'Satuan', 'iv.c_cost': 'Harga modal', 'iv.c_value': 'Nilai',
   'iv.x_cost': 'Harga modal (HPP)', 'iv.x_value': 'Nilai persediaan', 'iv.x_old': 'Harga modal lama', 'iv.x_new': 'Harga modal baru', 'iv.x_note': 'Catatan', 'iv.x_who': 'Oleh',
-  'iv.o_kemas': 'kemas ulang', 'iv.o_adj': 'opname / koreksi', 'iv.o_retur': 'retur', 'iv.total': 'Total ({n} barang)', 'iv.more': 'Tampil {a} dari {n} barang — file Excel berisi semuanya.',
+  'iv.o_kemas': 'kemas ulang', 'iv.o_adj': 'opname / koreksi', 'iv.o_retur': 'retur', 'iv.total': 'Total ({n} barang)',
   'iv.hint': 'Stok awal + masuk − terjual ± lainnya = stok akhir. Lainnya = kemas ulang, opname / koreksi, retur. Stok di bawah 0 dihitung bernilai 0. Ketuk barang untuk kartu stoknya.',
   'iv.bycat': 'Nilai persediaan per kategori', 'iv.off': '{n} barang nonaktif masih punya stok ({v}) — tidak dihitung di atas.',
   'iv.edit': 'Ubah', 'iv.e_title': 'Ubah harga modal', 'iv.e_now': 'Harga modal sekarang', 'iv.e_new': 'Harga modal baru', 'iv.e_last': 'Pakai harga masuk terakhir: {v} ({d})', 'iv.e_reason_ph': 'mis. salah ketik, harga nota baru',
-  'iv.e_worth': 'Nilai barang ini', 'iv.e_over': 'Di atas harga jual eceran ({v}).', 'iv.e_owner': 'Langsung berlaku. Harga lama tersimpan di riwayat.', 'iv.e_ask': 'Dikirim ke pemilik untuk disetujui; total nilai berubah setelah disetujui. Harga lama tersimpan di riwayat.',
-  'iv.e_send': 'Kirim ke pemilik', 'iv.e_need': 'Isi harga modal baru.', 'iv.e_done': 'Harga modal diubah. Total nilai persediaan sekarang {v}', 'iv.e_sent': 'Menunggu persetujuan pemilik', 'iv.e_hist': 'Riwayat harga modal barang ini',
+  'iv.e_worth': 'Nilai barang ini', 'iv.e_over': 'Di atas harga jual eceran ({v}).', 'iv.e_owner': 'Langsung berlaku. Harga lama tersimpan di riwayat.', 'iv.e_ask': 'Dikirim ke manajer untuk disetujui, pemilik mendapat salinannya; total nilai berubah setelah disetujui. Harga lama tersimpan di riwayat.', 'iv.e_mgr': 'Langsung berlaku; pemilik otomatis mendapat pemberitahuan lengkap. Harga lama tersimpan di riwayat.',
+  'iv.e_send': 'Kirim ke manajer', 'iv.e_need': 'Isi harga modal baru.', 'iv.e_done': 'Harga modal diubah. Total nilai persediaan sekarang {v}', 'iv.e_sent': 'Menunggu persetujuan manajer', 'iv.e_hist': 'Riwayat harga modal barang ini',
   'iv.h_none_one': 'Belum ada perubahan yang tercatat.', 'iv.h_none': 'Tidak ada perubahan harga modal di periode ini.', 'iv.h_change': 'Harga lama → baru', 'iv.h_why': 'Sebab',
   'iv.h_hint': 'Setiap perubahan harga modal tercatat dengan tanggal, sebab dan namanya. Yang otomatis (barang masuk, kemas ulang, impor) tercatat mulai versi 3.12.0; yang diubah manual sebelumnya ikut tampil.',
   'iv.s_ubah': 'Diubah manual', 'iv.s_masuk': 'Barang masuk (rata-rata)', 'iv.s_kemas': 'Kemas ulang', 'iv.s_impor': 'Impor CSV', 'iv.s_koreksi': 'Koreksi nota'
@@ -13030,12 +13072,12 @@ Object.assign(I18N.ar, {
   'iv.sum': '{n} صنف · {p} · الفرع {o}', 'iv.past': 'مخزون آخر الفترة × سعر التكلفة الحالي', 'iv.err': 'تعذرت قراءة التقرير: {e}',
   'iv.c_outlet': 'الفرع', 'iv.c_open': 'مخزون البداية', 'iv.c_in': 'الوارد', 'iv.c_sold': 'المباع', 'iv.c_other': 'أخرى ±', 'iv.c_close': 'المخزون النهائي', 'iv.c_unit': 'الوحدة', 'iv.c_cost': 'سعر التكلفة', 'iv.c_value': 'القيمة',
   'iv.x_cost': 'سعر التكلفة', 'iv.x_value': 'قيمة المخزون', 'iv.x_old': 'سعر التكلفة القديم', 'iv.x_new': 'سعر التكلفة الجديد', 'iv.x_note': 'ملاحظة', 'iv.x_who': 'بواسطة',
-  'iv.o_kemas': 'إعادة تعبئة', 'iv.o_adj': 'جرد / تصحيح', 'iv.o_retur': 'مرتجع', 'iv.total': 'الإجمالي ({n} صنف)', 'iv.more': 'يظهر {a} من {n} صنف — ملف Excel يحتوي عليها كلها.',
+  'iv.o_kemas': 'إعادة تعبئة', 'iv.o_adj': 'جرد / تصحيح', 'iv.o_retur': 'مرتجع', 'iv.total': 'الإجمالي ({n} صنف)',
   'iv.hint': 'مخزون البداية + الوارد − المباع ± أخرى = المخزون النهائي. أخرى = إعادة التعبئة والجرد والتصحيح والمرتجع. المخزون الأقل من صفر قيمته صفر. اضغط على الصنف لرؤية بطاقة مخزونه.',
   'iv.bycat': 'قيمة المخزون حسب الفئة', 'iv.off': '{n} صنف موقوف ما زال له مخزون ({v}) — غير محسوب أعلاه.',
   'iv.edit': 'تعديل', 'iv.e_title': 'تعديل سعر التكلفة', 'iv.e_now': 'سعر التكلفة الحالي', 'iv.e_new': 'سعر التكلفة الجديد', 'iv.e_last': 'استخدم آخر سعر وارد: {v} ({d})', 'iv.e_reason_ph': 'مثال: خطأ في الكتابة، سعر فاتورة جديد',
-  'iv.e_worth': 'قيمة هذا الصنف', 'iv.e_over': 'أعلى من سعر البيع بالمفرد ({v}).', 'iv.e_owner': 'يُطبَّق فورًا. السعر القديم محفوظ في السجل.', 'iv.e_ask': 'يُرسل إلى المالك للموافقة، وتتغير القيمة الإجمالية بعد موافقته. السعر القديم محفوظ في السجل.',
-  'iv.e_send': 'إرسال إلى المالك', 'iv.e_need': 'اكتب سعر التكلفة الجديد.', 'iv.e_done': 'تم تعديل سعر التكلفة. إجمالي قيمة المخزون الآن {v}', 'iv.e_sent': 'بانتظار موافقة المالك', 'iv.e_hist': 'سجل سعر تكلفة هذا الصنف',
+  'iv.e_worth': 'قيمة هذا الصنف', 'iv.e_over': 'أعلى من سعر البيع بالمفرد ({v}).', 'iv.e_owner': 'يُطبَّق فورًا. السعر القديم محفوظ في السجل.', 'iv.e_ask': 'يُرسل إلى المدير للموافقة، وتصل المالكَ نسخة منه، وتتغير القيمة الإجمالية بعد الموافقة. السعر القديم محفوظ في السجل.', 'iv.e_mgr': 'يُطبَّق فورًا، ويصل المالكَ إشعارٌ كامل تلقائيًا. السعر القديم محفوظ في السجل.',
+  'iv.e_send': 'إرسال إلى المدير', 'iv.e_need': 'اكتب سعر التكلفة الجديد.', 'iv.e_done': 'تم تعديل سعر التكلفة. إجمالي قيمة المخزون الآن {v}', 'iv.e_sent': 'بانتظار موافقة المدير', 'iv.e_hist': 'سجل سعر تكلفة هذا الصنف',
   'iv.h_none_one': 'لا يوجد تغيير مسجل بعد.', 'iv.h_none': 'لا يوجد تغيير في سعر التكلفة في هذه الفترة.', 'iv.h_change': 'السعر القديم ← الجديد', 'iv.h_why': 'السبب',
   'iv.h_hint': 'كل تغيير في سعر التكلفة مسجل بتاريخه وسببه واسم من غيّره. التغييرات التلقائية (الوارد، إعادة التعبئة، الاستيراد) تُسجَّل ابتداءً من الإصدار 3.12.0، والتعديلات اليدوية السابقة تظهر أيضًا.',
   'iv.s_ubah': 'تعديل يدوي', 'iv.s_masuk': 'بضاعة واردة (متوسط)', 'iv.s_kemas': 'إعادة تعبئة', 'iv.s_impor': 'استيراد CSV', 'iv.s_koreksi': 'تصحيح فاتورة'
