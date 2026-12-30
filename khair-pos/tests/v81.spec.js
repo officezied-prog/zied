@@ -14,8 +14,7 @@ test('"Daftar harga modal": cost, last goods-in price and margin; a product with
   await page.evaluate(() => refreshData(true));
   await H.nav(page, 'products');
   await page.click('#hm-open');
-  const m = page.locator('#hm-modal');
-  await expect(m).toBeVisible();
+  await expect(page.locator('#view-inventaris #hm-table')).toBeVisible(); // v86: a tab of Laporan inventaris
   await expect(page.locator('#hm-sum')).toContainText('belum ada harga modal');
   // the product without a cost is listed first, red
   const first = page.locator('#hm-table tbody tr').first();
@@ -31,7 +30,6 @@ test('"Daftar harga modal": cost, last goods-in price and margin; a product with
   await expect(row.locator('[data-c="margin"]')).toContainText('%');
   await page.check('#hm-zero');
   await expect(page.locator('#hm-table tbody tr')).toHaveCount(1);
-  await H.closeModals(page);
   // v82 (owner 2026-12-08): the manager sees the cost list too (the setting is on by default) …
   await H.switchUser(page, 'Jihan', '2222');
   await H.nav(page, 'products');
@@ -46,7 +44,7 @@ test('"Daftar harga modal": cost, last goods-in price and margin; a product with
   await expect(page.locator('#prod-table')).not.toContainText(/\d%/);
   await page.click('#hm-open');
   await expect(page.locator('#hm-table')).toBeVisible();
-  await expect(page.locator('#hm-table thead th')).toHaveCount(4);
+  await expect(page.locator('#hm-table thead th')).toHaveCount(5); // product, cost, last goods-in, price, "Ubah"
   await expect(page.locator('#hm-table [data-c="margin"]')).toHaveCount(0);
   const hrow = page.locator(`#hm-table tr[data-pid="${lp.product_id}"]`);
   await expect(hrow.locator('[data-c="cost"]')).toContainText(H.rp(under));

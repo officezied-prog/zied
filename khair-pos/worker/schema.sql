@@ -108,7 +108,8 @@ CREATE TABLE IF NOT EXISTS pos_sales (
   proof_photo_id TEXT,
   drawer_undone INTEGER,
   extra_fee REAL,
-  extra_fee_note TEXT
+  extra_fee_note TEXT,
+  voided_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_pos_sales_sale_date ON pos_sales (sale_date);
 CREATE INDEX IF NOT EXISTS idx_pos_sales_client_id ON pos_sales (client_id);
@@ -347,6 +348,24 @@ CREATE TABLE IF NOT EXISTS pos_activity (
 );
 CREATE INDEX IF NOT EXISTS idx_pos_activity_act_date ON pos_activity (act_date);
 CREATE INDEX IF NOT EXISTS idx_pos_activity_kind ON pos_activity (kind);
+
+CREATE TABLE IF NOT EXISTS pos_cost_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT,
+  log_date TEXT,
+  product_id REAL,
+  name TEXT,
+  from_cost REAL,
+  to_cost REAL,
+  stock REAL,
+  source TEXT,
+  ref TEXT,
+  note TEXT,
+  user TEXT,
+  role TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pos_cost_log_product_id ON pos_cost_log (product_id);
+CREATE INDEX IF NOT EXISTS idx_pos_cost_log_log_date ON pos_cost_log (log_date);
 
 CREATE TABLE IF NOT EXISTS pos_bank_lines (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

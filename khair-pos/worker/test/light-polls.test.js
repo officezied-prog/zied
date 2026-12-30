@@ -34,6 +34,7 @@ function seed() {
   insert(db, 'pos_approvals', { id: 2, request_id: 'AP2', created_at: DAY + 'T02:10:00.000Z', cashier: 'Siti', total: 5000, summary: 'Batal INV1', status: 'pending', kind: 'void', ref: 'INV1', approver_role: 'mgr_akuntan', payload: '{}' });
   insert(db, 'pos_activity', { id: 1, act_date: DAY, at: DAY + 'T02:00:00.000Z', user: 'Siti', kind: 'jual', summary: 'Jual INV1', level: 'info', act_id: 'A1' });
   insert(db, 'pos_devices', { id: 1, device_id: 'DEVICE-0001', user: 'Siti', role: 'kasir', last_seen: DAY + 'T01:00:00.000Z' });
+  insert(db, 'pos_cost_log', { id: 1, at: DAY + 'T02:00:00.000Z', log_date: DAY, product_id: 3, name: 'Produk 3', from_cost: 2500, to_cost: 3000, stock: 4, source: 'ubah', user: 'Pemilik' });
   return db;
 }
 
@@ -55,6 +56,7 @@ const CASES = [
   ['list_activity', 'Jihan', { from: DAY, to: DAY }],
   ['list_purchases', 'Jihan', { from: DAY, to: DAY }], // v72: the goods-in history of any period
   ['list_purchases', 'Siti', { from: DAY, to: DAY, supplier: 'pt' }],
+  ['cost_history', 'Pemilik', { product_id: 3 }], ['cost_history', 'Pemilik', { from: DAY, to: DAY }], // v86
   ...['Pemilik', 'Siti', 'Rani'].map((u) => ['device_ping', u, { device: { id: 'DEVICE-0001', app: 'kasir', lat: -6.26, lng: 106.86, acc: 12 } }]),
 ];
 

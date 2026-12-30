@@ -31,7 +31,7 @@ const ESSENTIAL = {
   field: ['field_bootstrap', 'day_start', 'day_end', 'check_in', 'field_order', 'track'],
 };
 // Reports and chat: refused from QUOTA_SOFT on (they come back by themselves tomorrow).
-const REPORTS = ['get_sales', 'list_activity', 'list_purchases', 'daily_report', 'profit_loss', 'finance_position', 'party_ledger', 'list_returns',
+const REPORTS = ['get_sales', 'list_activity', 'list_purchases', 'daily_report', 'profit_loss', 'finance_position', 'stock_report', 'cost_history', 'party_ledger', 'list_returns',
   'list_corrections', 'list_invoice_changes', 'list_disputes', 'list_transfers', 'list_pay_plans', 'list_devices', 'list_tamper_shots', 'bank_recon',
   'list_photos', 'list_field', 'orders_map', 'shop_photos', 'street_returns', 'lists_sent', 'list_reps', 'product_images', 'places_search', 'places_status'];
 
