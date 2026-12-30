@@ -646,6 +646,7 @@ async function loadUsersForLogin() {
   if (cached.length) { L.users = cached; renderLogin(); }
   try {
     const r = await apiRaw('users', {}, { key: S.key });
+    if (ptrDown) await tapDone(); // v87: a PIN digit being pressed was lost with the redraw
     L.users = r.users || [];
     store.set('users_' + S.key, L.users);
     if (!L.users.length) { L.step = 'setup'; }

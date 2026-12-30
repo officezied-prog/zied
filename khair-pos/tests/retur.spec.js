@@ -2,7 +2,7 @@
 // (manager / owner above return_owner_min_value), Retur section with every detail, daily report; who brought the goods (carrier).
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, jktToday, login, getDb, nav, asUser, photoFile, typePin, closeModals, pickCarrier, CARRIER, editDb, switchUser } = require('./helpers');
+const { SHOTS, jktToday, login, getDb, nav, asUser, photoFile, typePin, closeModals, pickCarrier, CARRIER, editDb, switchUser, scrollTo } = require('./helpers');
 
 const NF = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 });
 const rp = n => (n < 0 ? '-Rp ' : 'Rp ') + NF.format(Math.abs(Math.round(n)));
@@ -217,7 +217,7 @@ test('settings: return limits, fee, photo and carrier switches; goods-in form ne
   await page.fill('#pu-car-name', 'Ust. Hamid');
   await page.locator('#pu-carrier').screenshot({ path: path.join(SHOTS, 'desktop-goodsin-carrier.png') });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('#pu-carrier').scrollIntoViewIfNeeded();
+  await scrollTo(page.locator('#pu-carrier'));
   await page.screenshot({ path: path.join(SHOTS, 'phone-goodsin-carrier.png') });
   await page.setViewportSize({ width: 1366, height: 768 });
   await switchUser(page, 'Pemilik', '1234'); // back to the owner for the owner-only validations below

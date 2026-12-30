@@ -263,7 +263,7 @@ keep that wording. (4) `tellNegative` at bootstrap: products below 0 → one 'Si
 never holds costs: a request with a cost shows no number and no buttons there (`aprNoCost`), it is decided in the manager's app.
 (6) The fresh data that comes in after a login redraws the screen (`refreshData`): Persetujuan keeps the notes, a pay plan's ticks (a
 payment the owner had dropped came back ticked and would have been authorized), repack quantities and corrected prices (`aprTyped`,
-`AP.kept`, the same person only), and the redraw waits while a finger is down (`tapDone`, ≤ 1.5 s: the tap was lost). Another person's
+`AP.kept`, the same person only), and the redraw waits while a finger is down (`tapDone`, ≤ 1.5 s: the tap was lost, a PIN digit on the login screen too). Another person's
 login on the same device forgets the last one's approvals, sales and stock numbers first (`forgetUser`), and an approvals list asked for
 before the last decision is dropped (`AP.n` / `AP.from`, Khair Kasir too: a decided card came back).
 Tests `worker/test/v87.test.js`, `tests/v87.spec.js`, `tests/refresh-keeps.spec.js`, `tests-kasir/credit.spec.js`.
