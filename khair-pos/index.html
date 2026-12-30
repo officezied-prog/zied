@@ -47,6 +47,7 @@
     <section class="view" id="view-products" hidden></section>
     <section class="view" id="view-purchases" hidden></section>
     <section class="view" id="view-gudang" hidden></section>
+    <section class="view" id="view-inventaris" hidden></section>
     <section class="view" id="view-customers" hidden></section>
     <section class="view" id="view-history" hidden></section>
     <section class="view" id="view-expenses" hidden></section>
@@ -152,6 +153,7 @@
 <script src="shared/measure.js"></script>
 <script src="shared/passkey.js"></script>
 <script src="shared/passkey-mock.js"></script>
+<script src="shared/stock-moves.js"></script>
 <script src="mock.js"></script>
 <script>
 'use strict';
@@ -162,7 +164,7 @@ CONFIG.PHOTO_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khai
 CONFIG.FIELD_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field';
 CONFIG.ATT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-att';
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
-const APP_VERSION = '3.11.0';
+const APP_VERSION = '3.12.0';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -474,8 +476,8 @@ const isApprover = () => S.role === 'owner' || S.role === 'manager';
 const isAudit = () => S.role === 'akuntan';
 const canAudit = () => isApprover() || isAudit();
 // v36 (owner 2026-10-11: "the visits table … a copy for the manager, the accountant and the owner"): + the field page, read-only
-const AUDIT_VIEWS = ['reports', 'finance', 'gudang', 'history', 'purchases', 'products', 'customers', 'suppliers', 'retur', 'bank', 'cold', 'koreksi', 'invchg', 'approvals', 'shoplist', 'field', 'settings'];
-const AUDIT_ACTS = /^(go|nav-more|lock|logout-store|modal-close|refresh-data|toggle-lang|set-lang|login-.*|pin-.*|pc-.*|hist-.*|rep-.*|rp-.*|yr-.*|dr-.*|cust-open|cust-statement|cust-vcf|sp-open|sp-refresh|bk-csv|rc-print|printer-open|scanner-open|pu-confirm|rc-copy|rc-invoice|rc-sj|pu-doc|photo-zoom|photo-view|rt-tab|act-.*|outbox-open|bell|kas-refresh|apr-refresh|apr-decide|prod-new|field-rep|field-refresh|lead-photos|fd-.*|nt-.*|sd-new|sd-edit|bk-tab|bt-.*|fin-.*|gd-tab|gd-refresh|pk-.*|au-send|au-pdf|hm-open|xl-.*)$/; // v85: xl-* — the Excel export; v81: hm-open — the cost list (only when the owner lets her see costs); v79: au-send / au-pdf — the accountant sends the Audit harian too; v36: apr-decide — the accountant decides the shared manager-or-accountant requests (the server checks each one)
+const AUDIT_VIEWS = ['reports', 'finance', 'gudang', 'inventaris', 'history', 'purchases', 'products', 'customers', 'suppliers', 'retur', 'bank', 'cold', 'koreksi', 'invchg', 'approvals', 'shoplist', 'field', 'settings'];
+const AUDIT_ACTS = /^(go|nav-more|lock|logout-store|modal-close|refresh-data|toggle-lang|set-lang|login-.*|pin-.*|pc-.*|hist-.*|rep-.*|rp-.*|yr-.*|dr-.*|cust-open|cust-statement|cust-vcf|sp-open|sp-refresh|bk-csv|rc-print|printer-open|scanner-open|pu-confirm|rc-copy|rc-invoice|rc-sj|pu-doc|photo-zoom|photo-view|rt-tab|act-.*|outbox-open|bell|kas-refresh|apr-refresh|apr-decide|prod-new|field-rep|field-refresh|lead-photos|fd-.*|nt-.*|sd-new|sd-edit|bk-tab|bt-.*|fin-.*|gd-tab|gd-refresh|pk-.*|au-send|au-pdf|hm-open|xl-.*|iv-.*|gd-card)$/; // v86: iv-* — the inventory report, and asking for a cost correction (the owner approves it); gd-card — a stock card; v85: xl-* — the Excel export; v81: hm-open — the cost list (only when the owner lets her see costs); v79: au-send / au-pdf — the accountant sends the Audit harian too; v36: apr-decide — the accountant decides the shared manager-or-accountant requests (the server checks each one)
 const prodById = id => S.products.find(p => p.id == id);
 const custById = id => id == null || id === '' ? null : S.customers.find(c => c.id == id);
 const settings = () => Object.assign({}, DEFAULT_SETTINGS, S.settings || {});
@@ -565,6 +567,7 @@ const VIEWS = [
   { id: 'products', icon: 'box', label: 'nav.products' },
   { id: 'purchases', icon: 'truck', label: 'nav.purchases' },
   { id: 'gudang', icon: 'warehouse', label: 'nav.gudang', approver: true },
+  { id: 'inventaris', icon: 'list', label: 'nav.inventaris', approver: true }, // v86: the inventory report, its value, the cost prices and their history (owner, manager, accountant)
   { id: 'retur', icon: 'return', label: 'nav.retur', approver: true },
   { id: 'expenses', icon: 'wallet', label: 'nav.expenses' },
   { id: 'kas', icon: 'cash', label: 'nav.kas', tab: 'pos', notOwner: true }, // merged into the cashier page as a sub-tab (not its own nav button); v36: no cash drawer for the owner
@@ -802,6 +805,7 @@ function forceRelogin(e) {
 }
 function logoutStore() {
   S.pin_hash = ''; S.user = ''; S.role = ''; S.inApp = false; sessDel();
+  IV.data = IV.h.list = HMC.last = null; IV.cache = {}; // v86: the next person on this device reads his own numbers
   // v71 security: leaving the store also leaves nothing of it on this device to read — the downloaded shop data (cost prices,
   // customers, users), the receipts, the suppliers and the drafts. Sales still waiting to be sent (the outbox) are kept.
   ['cache', 'receipts', 'suppliers', 'purchase_draft', 'expense_draft', 'cart', 'notifs', 'my_requests', 'pending_contacts', 'shop_links', 'order_updates', 'pk', 'pk_skip'].forEach(k => store.del(k));
@@ -4016,8 +4020,9 @@ function drawProducts() {
 /* v81 (staff 2026-12-08: «there is no list of product purchase prices (harga modal) … after inputting incoming goods, the purchase price
    does not appear»): "Daftar harga modal" — every product's cost (the weighted average the goods-in keeps), its last goods-in (date,
    supplier, price on the note) of the last 365 days, the selling price and the margin; products without a cost stand out. For whoever
-   sees costs (the owner; the manager / accountant when the owner allows it). Read once when opened (list_purchases, light). */
-const HMC = { q: '', zero: false, last: null, err: '' };
+   sees costs (the owner; the manager / accountant when the owner allows it). Its last goods-in are read once (list_purchases, light).
+   v86: the tab "Harga modal" of Laporan inventaris, with "Ubah" on every line (openCostEdit). */
+const HMC = { q: '', zero: false, last: null, err: '', at: 0 };
 const HM_SKIP = /^(KEMAS ULANG|STOK OPNAME|PENYESUAIAN)/i;
 function hmRows() {
   const q = norm(HMC.q), last = HMC.last || {};
@@ -4030,20 +4035,20 @@ function drawCostList() {
   const box = $('#hm-list'); if (!box) return;
   const rows = hmRows(), zero = S.products.filter(p => p.active !== false && !(int(p.cost_price) > 0)).length, own = canSeeMargin(); // v83: the margin column is the owner's
   $('#hm-sum').textContent = t('hm.sum', { n: rows.length, z: zero });
-  box.innerHTML = `${HMC.err ? `<div class="notice red small">${esc(HMC.err)}</div>` : ''}<div class="tbl-wrap"><table class="tbl" id="hm-table"><thead><tr><th>${esc(t('product'))}</th><th class="r">${esc(t('hm.cost'))}</th><th>${esc(t('hm.last'))}</th><th class="r">${esc(t('eceran'))}</th>${own ? `<th class="r">${esc(t('hm.margin'))}</th>` : ''}</tr></thead><tbody>
+  box.innerHTML = `${HMC.err ? `<div class="notice red small">${esc(HMC.err)}</div>` : ''}<div class="tbl-wrap"><table class="tbl" id="hm-table"><thead><tr><th>${esc(t('product'))}</th><th class="r">${esc(t('hm.cost'))}</th><th>${esc(t('hm.last'))}</th><th class="r">${esc(t('eceran'))}</th>${own ? `<th class="r">${esc(t('hm.margin'))}</th>` : ''}<th></th></tr></thead><tbody>
     ${rows.slice(0, 600).map(r => `<tr data-pid="${esc(r.p.id)}" class="${r.cost > 0 ? '' : 'hm-zero'}"><td><b>${esc(r.p.name)}</b><div class="small muted">${esc(r.p.sku || '—')} · ${esc(r.p.unit || 'pcs')}</div></td>
       <td class="r num" data-c="cost">${r.cost > 0 ? fmtRp(r.cost) : `<span class="badge red">${esc(t('hm.no_cost'))}</span>`}</td>
       <td class="small" data-c="last">${r.lp ? `<b class="num">${fmtRp(r.lp.cost_price)}</b> · ${esc(fmtDate(r.lp.purchase_date))}<div class="muted">${esc(r.lp.supplier || '—')}</div>` : HMC.last ? `<span class="muted">${esc(t('hm.no_in'))}</span>` : '…'}</td>
       <td class="r num" data-c="sell">${r.sell ? fmtRp(r.sell) : '—'}${!own && r.margin !== null && r.margin < 0 ? `<div class="small red" data-under-cost>${esc(t('hm.under'))}</div>` : ''}</td>
-      ${own ? `<td class="r num ${r.margin !== null && r.margin < 0 ? 'red' : ''}" data-c="margin">${r.margin === null ? '—' : fmtPct(r.margin)}</td>` : ''}</tr>`).join('') || `<tr><td colspan="${own ? 5 : 4}" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
+      ${own ? `<td class="r num ${r.margin !== null && r.margin < 0 ? 'red' : ''}" data-c="margin">${r.margin === null ? '—' : fmtPct(r.margin)}</td>` : ''}
+      <td class="r"><button class="btn sm" data-act="iv-cost" data-id="${esc(r.p.id)}" aria-label="${esc(t('iv.edit'))} ${esc(r.p.name)}">${ic('edit')} ${esc(t('iv.edit'))}</button></td></tr>`).join('') || `<tr><td colspan="${own ? 6 : 5}" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody></table></div>`;
 }
-async function openCostList() {
-  if (!canSeeCost()) { toast(t('ro.denied'), 'warn'); return; }
-  const el = openModal({ title: t('hm.title'), id: 'hm-modal', cls: 'wide', body: `<p class="small muted" style="margin-top:0">${esc(t('hm.hint'))}</p>
+async function ivCostTab(el) {
+  el.innerHTML = `<p class="small muted" style="margin-top:0">${esc(t('hm.hint'))} <b>${esc(t('iv.edit'))}</b>: ${esc(ivCostNote())}</p>
     <div class="toolbar"><input class="input" id="hm-q" type="search" placeholder="${esc(t('prod.search_ph'))}" aria-label="${esc(t('prod.search_ph'))}" value="${esc(HMC.q)}">
       <label class="check" style="min-height:0"><input type="checkbox" id="hm-zero" ${HMC.zero ? 'checked' : ''}> ${esc(t('hm.only_zero'))}</label>
       <button class="btn sm" id="hm-xl">${ic('download')} Excel</button></div>
-    <p class="small muted" id="hm-sum"></p><div id="hm-list"></div>`, foot: `<button class="btn primary" data-act="modal-close">${esc(t('close'))}</button>` });
+    <p class="small muted" id="hm-sum"></p><div id="hm-list"></div>`;
   const q = $('#hm-q', el); q.addEventListener('input', debounce(() => { HMC.q = q.value; drawCostList(); }, 120));
   $('#hm-zero', el).onchange = e => { HMC.zero = e.target.checked; drawCostList(); };
   // v85 (staff 2026-12-30: «i transfer data … to excel, not mention qty actual stock»; their barcodes read "2,26E+12"): a real Excel
@@ -4059,6 +4064,7 @@ async function openCostList() {
     } catch (e) { toast(t('xl.fail'), 'err'); }
   };
   drawCostList();
+  if (HMC.last && Date.now() - HMC.at < 600000) return;
   try {
     const r = await api('list_purchases', { from: addDays(today(), -365), to: today() });
     const last = {};
@@ -4067,7 +4073,7 @@ async function openCostList() {
       const k = String(x.product_id), cur = last[k];
       if (!cur || String(x.purchase_date) > String(cur.purchase_date) || (x.purchase_date === cur.purchase_date && int(x.id) > int(cur.id))) last[k] = x;
     });
-    HMC.last = last; HMC.err = '';
+    HMC.last = last; HMC.err = ''; HMC.at = Date.now();
   } catch (e) { HMC.last = HMC.last || {}; HMC.err = errMsg(e); }
   drawCostList();
 }
@@ -5847,7 +5853,6 @@ const ACT = {
   'import-csv': () => openImport(),
   'prod-new': () => openProductEditor(null),
   'line-price': el => openLinePrice(+el.dataset.i),
-  'hm-open': () => openCostList(),
   'fee-open': () => { S.cart.feeOpen = true; saveCart(); renderCart(); const a = $('#cart-fee'); if (a) a.focus(); },
   'fee-remove': () => { S.cart.feeOpen = false; S.cart.fee = ''; S.cart.feeNote = ''; S.cart.feeKind = ''; saveCart(); renderCart(); },
   'fee-kind': el => { S.cart.feeKind = el.dataset.k; saveCart(); $$('#cart [data-act="fee-kind"]').forEach(b => b.classList.toggle('on', b === el)); },
@@ -6260,12 +6265,13 @@ function gdExpiryHTML() {
 }
 
 /* ---- Kartu stok (stock card) ---- */
-function gdMovements(d, p, from) {
+/** `rets` (v86): approved customer returns (list_returns) — good goods back in the stock, so the card adds up as the inventory report does. */
+function gdMovements(d, p, from, rets = []) {
   const pid = String(p.id), rows = [];
   d.purchases.forEach(r => {
     if (String(r.product_id) !== pid || String(r.purchase_date) < from) return;
     const sup = String(r.supplier || '').trim().toUpperCase();
-    const kind = sup === OPNAME_SUPPLIER ? 'opname' : sup === ADJUST_SUPPLIER ? 'adj' : sup === REPACK_SUPPLIER ? 'repack' : r.match_status === 'koreksi' ? 'fix' : 'in';
+    const kind = sup === OPNAME_SUPPLIER ? 'opname' : sup === ADJUST_SUPPLIER ? 'adj' : sup === REPACK_SUPPLIER ? 'repack' : r.match_status === 'koreksi' ? 'fix' : r.match_status === 'retur' ? 'sret' : 'in';
     const exp = String(r.exp_date || '').slice(0, 10);
     const text = kind === 'in' ? [t('gd.mv_in'), r.supplier, r.purchase_no, isYmdStr(exp) ? `${t('gd.exp_short')} ${fmtDate(exp)}` : '', r.note].filter(Boolean).join(' · ')
       : kind === 'fix' ? [t('gd.mv_fix', { no: r.purchase_no || '' }), r.match_notes || r.note, r.user].filter(Boolean).join(' · ')
@@ -6284,7 +6290,12 @@ function gdMovements(d, p, from) {
   });
   out.forEach((o, date) => rows.push({ date, kind: 'out', qty: -roundQty(o.qty), text: t('gd.mv_out', { n: o.inv.size }) }));
   back.forEach((o, date) => rows.push({ date, kind: 'void', qty: roundQty(o.qty), text: t('gd.mv_void', { inv: [...o.inv].join(', ') }) }));
-  const ORDER = { in: 0, fix: 1, adj: 2, repack: 3, out: 4, void: 5, opname: 6 };
+  rets.forEach(x => {
+    if (x.status !== 'approved' || x.kind === 'pemasok' || String(x.return_date) < from) return;
+    const q = roundQty(sum((x.lines || []).filter(l => String(l.product_id) === pid && l.condition !== 'rusak'), l => num(l.qty)));
+    if (q) rows.push({ date: String(x.return_date), kind: 'ret', qty: q, text: [t('gd.mv_ret'), x.ref, x.returned_by].filter(Boolean).join(' · ') });
+  });
+  const ORDER = { in: 0, fix: 1, sret: 1, adj: 2, repack: 3, out: 4, void: 5, ret: 5, opname: 6 };
   rows.sort((a, b) => a.date.localeCompare(b.date) || ORDER[a.kind] - ORDER[b.kind] || (a.id || 0) - (b.id || 0));
   const end = gdServerStock(prodById(p.id) || p);
   let bal = end;
@@ -6310,7 +6321,9 @@ function openStockCard(p, days = 30) {
     try {
       const d = GD.year && Date.now() - GD.yearAt < GD_TTL ? GD.year : await loadSales(from, T, true);
       if (from !== C.from || !el.isConnected) return;
-      C.mv = gdMovements(d, p, from);
+      const rets = await loadReturns(from, T).catch(() => []); // v86
+      if (from !== C.from || !el.isConnected) return;
+      C.mv = gdMovements(d, p, from, rets);
       $('#gdc-stock', el).textContent = `${fmtQty(C.mv.end)} ${p.unit || ''}`;
     } catch (e) { box.style.opacity = ''; box.innerHTML = `<div class="empty red">${esc(errMsg(e))}</div>`; return; }
     const M = C.mv, q = v => v ? fmtQty(Math.abs(v)) : '';
@@ -6519,7 +6532,7 @@ Object.assign(I18N.id, {
   'gd.n_items': '{n} barang', 'gd.loading_year': 'Memuat data 12 bulan…', 'gd.exp_short': 'exp',
   'gd.list_hint': 'Perkiraan habis = stok ÷ rata-rata terjual per hari (30 hari terakhir). Saran beli = cukup untuk 14 hari dikurangi stok (hanya barang menipis/habis). Lebih = stok untuk lebih dari 90 hari, atau tidak terjual 30 hari.',
   'gd.card': 'Kartu stok', 'gd.opening': 'Saldo awal', 'gd.closing': 'Saldo akhir = stok sekarang', 'gd.col_desc': 'Keterangan', 'gd.col_in': 'Masuk', 'gd.col_out': 'Keluar', 'gd.col_bal': 'Saldo',
-  'gd.mv_in': 'Barang masuk', 'gd.mv_out': 'Terjual ({n} nota)', 'gd.mv_void': 'Nota batal, stok kembali ({inv})', 'gd.mv_adj': 'Penyesuaian stok', 'gd.mv_opname': 'Stok opname',
+  'gd.mv_in': 'Barang masuk', 'gd.mv_ret': 'Retur pelanggan', 'gd.mv_sret': 'Retur ke pemasok', 'gd.mv_out': 'Terjual ({n} nota)', 'gd.mv_void': 'Nota batal, stok kembali ({inv})', 'gd.mv_adj': 'Penyesuaian stok', 'gd.mv_opname': 'Stok opname',
   'gd.csv': 'Ekspor CSV', 'gd.no_moves': 'Tidak ada pergerakan di periode ini.',
   'gd.exp_hint': 'Perkiraan: stok sekarang dianggap berasal dari barang masuk terbaru (barang lama dianggap terjual lebih dulu). Batch yang kedaluwarsa dalam 60 hari.',
   'gd.exp_none': 'Tidak ada batch yang kedaluwarsa dalam 60 hari.', 'gd.exp_le': 'Kedaluwarsa ≤ {n} hari', 'gd.exp_in': 'Barang masuk', 'gd.exp_date': 'Kedaluwarsa', 'gd.exp_left': 'Sisa waktu', 'gd.exp_qty': 'Perkiraan sisa',
@@ -6552,7 +6565,7 @@ Object.assign(I18N.ar, {
   'gd.n_items': '{n} صنف', 'gd.loading_year': 'جارٍ تحميل بيانات 12 شهرًا…', 'gd.exp_short': 'ينتهي',
   'gd.list_hint': 'ينفد خلال = المخزون ÷ متوسط المبيع اليومي (آخر 30 يومًا). اقتراح الشراء = ما يكفي 14 يومًا ناقص المخزون (للأصناف المنخفضة/النافدة فقط). فائض = مخزون يكفي أكثر من 90 يومًا أو لم يُبع خلال 30 يومًا.',
   'gd.card': 'بطاقة الصنف', 'gd.opening': 'الرصيد الافتتاحي', 'gd.closing': 'الرصيد الختامي = المخزون الحالي', 'gd.col_desc': 'البيان', 'gd.col_in': 'وارد', 'gd.col_out': 'صادر', 'gd.col_bal': 'الرصيد',
-  'gd.mv_in': 'بضاعة واردة', 'gd.mv_out': 'مبيعات ({n} فاتورة)', 'gd.mv_void': 'فاتورة ملغاة، عاد المخزون ({inv})', 'gd.mv_adj': 'تسوية مخزون', 'gd.mv_opname': 'جرد المخزون',
+  'gd.mv_in': 'بضاعة واردة', 'gd.mv_ret': 'مرتجع من زبون', 'gd.mv_sret': 'مرتجع إلى المورد', 'gd.mv_out': 'مبيعات ({n} فاتورة)', 'gd.mv_void': 'فاتورة ملغاة، عاد المخزون ({inv})', 'gd.mv_adj': 'تسوية مخزون', 'gd.mv_opname': 'جرد المخزون',
   'gd.csv': 'تصدير CSV', 'gd.no_moves': 'لا توجد حركة في هذه الفترة.',
   'gd.exp_hint': 'تقدير: نفترض أن المخزون الحالي من أحدث البضاعة الواردة (الأقدم بيع أولًا). الدفعات التي تنتهي صلاحيتها خلال 60 يومًا.',
   'gd.exp_none': 'لا توجد دفعات تنتهي صلاحيتها خلال 60 يومًا.', 'gd.exp_le': 'تنتهي خلال ≤ {n} يومًا', 'gd.exp_in': 'الوارد', 'gd.exp_date': 'تاريخ الانتهاء', 'gd.exp_left': 'المدة المتبقية', 'gd.exp_qty': 'الكمية المتبقية (تقديرًا)',
@@ -12557,19 +12570,25 @@ Object.assign(I18N.ar, {
    on this device. The stock is read again from the server just before the file is made. The cost follows the owner's cost setting
    (canSeeCost), the margin is the owner's (canSeeMargin). Sold = the same numbers as Gudang → "Penjualan barang": void sales left out,
    amounts per line before an invoice discount. The file is made on the device (shared/xlsx.js); no server change. */
-const XL_GROUPS = ['barang', 'stok', 'harga', 'jual'];
+const XL_GROUPS = ['barang', 'stok', 'gerak', 'harga', 'jual']; // v86: gerak — the period's movements (stock_report)
 const xlMoney = v => int(v) > 0 ? int(v) : ''; // a price that was never entered is an empty cell, not a free product
 const xlValue = p => Math.round(Math.max(0, num(p.stock)) * int(p.cost_price)); // as Keuangan counts it: oversold stock (below 0) is worth 0
 const XL_COLS = [
   { id: 'name', g: '', kind: 'text', width: 42, val: p => p.name }, // always there
   { id: 'sku', g: 'barang', kind: 'text', width: 18, val: p => p.sku || '' },
   { id: 'cat', g: 'barang', kind: 'text', width: 22, val: p => p.category || '' },
+  { id: 'outlet', g: 'barang', kind: 'text', width: 14, val: () => ivOutlet() },
   { id: 'unit', g: 'barang', kind: 'text', width: 10, val: p => p.unit || '' },
   { id: 'supplier', g: 'barang', kind: 'text', width: 24, val: p => p.supplier || '' },
   { id: 'stock', g: 'stok', kind: 'qty', width: 12, val: p => roundQty(p.stock) },
   { id: 'shelf', g: 'stok', kind: 'qty', width: 12, val: p => roundQty(shelfOf(p)) },
   { id: 'wh', g: 'stok', kind: 'qty', width: 13, val: p => gudangOf(p) },
   { id: 'min', g: 'stok', kind: 'qty', width: 14, val: p => roundQty(p.min_stock) },
+  { id: 'open', g: 'gerak', kind: 'qty', width: 13, val: (p, s, m) => m ? num(m.open) : '' },
+  { id: 'inq', g: 'gerak', kind: 'qty', width: 12, val: (p, s, m) => m ? num(m.in) : '' },
+  { id: 'out', g: 'gerak', kind: 'qty', width: 12, val: (p, s, m) => m ? num(m.sold) : '' },
+  { id: 'other', g: 'gerak', kind: 'qty', width: 13, val: (p, s, m) => m ? roundQty(num(m.adj) + num(m.kemas) + num(m.retur)) : '' },
+  { id: 'close', g: 'gerak', kind: 'qty', width: 13, val: (p, s, m) => m ? num(m.close) : '' },
   { id: 'retail', g: 'harga', kind: 'money', width: 15, val: p => xlMoney(p.retail_price) },
   { id: 'whole', g: 'harga', kind: 'money', width: 15, val: p => xlMoney(p.wholesale_price) },
   { id: 'cost', g: 'harga', kind: 'money', width: 15, can: () => canSeeCost(), val: p => xlMoney(p.cost_price) },
@@ -12602,6 +12621,7 @@ function xlFixRange(edited) {
   if (daysBetween(XL.from, XL.to) > 365) { if (edited === 'from') XL.to = addDays(XL.from, 365); else XL.from = addDays(XL.to, -365); toast(t('gs.max_year'), 'warn'); }
 }
 const xlCols = () => xlAllowed().filter(c => XL.cols.has(c.id));
+const xlNeedsMoves = () => xlCols().some(c => c.g === 'gerak');
 const xlNeedsSales = () => XL.which === 'sold' || xlCols().some(c => c.g === 'jual');
 /** Sold per product between two dates: { qty, omzet, inv }. */
 function xlSold(d, from, to) {
@@ -12625,7 +12645,7 @@ function xlDraw() {
   $$('[data-xl-g]', m).forEach(i => { const g = cols.filter(c => c.g === i.dataset.xlG), n = g.filter(c => XL.cols.has(c.id)).length; i.checked = n === g.length; i.indeterminate = n > 0 && n < g.length; });
   $$('#xl-presets .chip', m).forEach(c => { c.classList.toggle('on', c.dataset.p === XL.preset); c.setAttribute('aria-pressed', c.dataset.p === XL.preset); });
   $('#xl-dates', m).hidden = XL.preset !== 'custom'; $('#xl-from', m).value = XL.from; $('#xl-to', m).value = XL.to;
-  $('#xl-period', m).hidden = !xlNeedsSales();
+  $('#xl-period', m).hidden = !xlNeedsSales() && !xlNeedsMoves();
   $('#xl-range', m).textContent = xlPeriod();
   $('#xl-sum', m).textContent = XL.which === 'sold' ? t('xl.sum_sold', { k: xlCols().length + 1 }) : t('xl.sum', { n: fmtNum(xlProducts(null).length), k: xlCols().length + 1 });
   const go = $('#xl-go', m); go.disabled = XL.busy; go.innerHTML = `${ic('download')} ${esc(t(XL.busy ? 'xl.busy' : 'xl.go'))}`;
@@ -12679,19 +12699,25 @@ async function xlGo() {
         sold = xlSold(year ? GD.year : await loadSales(from, to, true), from, to);
       } catch (e) { err(t('xl.no_sales', { e: errMsg(e) })); return; }
     }
+    let moves = null;
+    if (xlNeedsMoves()) {
+      try { moves = new Map((await api('stock_report', { from, to })).rows.map(r => [String(r.id), r])); } catch (e) { err(t('xl.no_moves', { e: errMsg(e) })); return; }
+    }
     if (!m.isConnected) return; // closed while it was loading
     const list = xlProducts(sold); if (!list.length) { err(t('xl.no_rows')); return; }
-    const head = c => t('xl.c_' + c.id) + (c.g === 'jual' ? ` (${xlPeriod()})` : '');
+    const dated = c => c.g === 'jual' || c.g === 'gerak', head = c => t('xl.c_' + c.id) + (dated(c) ? ` (${xlPeriod()})` : '');
     const now = new Date().toISOString(), info = [[t('xl.i_store'), settings().store_name || 'Khair Mart'], [t('xl.i_made'), `${fmtDateTime(now)} · ${S.user}`], [t('xl.i_stock'), fresh ? fmtDateTime(now) : t('xl.i_offline')],
       [t('xl.i_rows'), fmtNum(list.length)], [t('category'), XL.cat || t('all_categories')], [t('xl.which'), t('xl.w_' + XL.which)]];
-    if (sold) info.push([t('xl.period'), xlPeriod()], [t('xl.i_note'), t('xl.i_sold')]);
+    if (sold || moves) info.push([t('xl.period'), xlPeriod()]);
+    if (sold) info.push([t('xl.i_note'), t('xl.i_sold')]);
+    if (moves) info.push([t('xl.g_gerak'), t('iv.hint_xl')]);
     if (cols.some(c => c.id === 'cost' || c.id === 'vcost')) {
       info.push([t('xl.i_nocost'), fmtNum(list.filter(p => !(int(p.cost_price) > 0)).length)]);
       if (cols.some(c => c.id === 'vcost')) info.push([t('xl.i_vcost'), fmtRp(sum(list, xlValue))]);
     }
     const rtl = S.lang === 'ar';
     KXlsx.save(`khair-mart-stok-${today()}.xlsx`, await KXlsx.make([
-      { name: t('nav.products'), rtl, filter: true, cols: cols.map(c => ({ head: head(c), kind: c.kind, width: c.g === 'jual' ? 30 : c.width })), rows: list.map(p => cols.map(c => c.val(p, sold && sold.get(String(p.id))))) },
+      { name: t('nav.products'), rtl, filter: true, cols: cols.map(c => ({ head: head(c), kind: c.kind, width: dated(c) ? 30 : c.width })), rows: list.map(p => cols.map(c => c.val(p, sold && sold.get(String(p.id)), moves && moves.get(String(p.id))))) },
       { name: 'Info', rtl, cols: [{ head: t('xl.i_head'), kind: 'text', width: 34 }, { head: '', kind: 'text', width: 60 }], rows: info }]));
     toast(t(fresh ? 'xl.done' : 'xl.done_offline', { n: fmtNum(list.length) }), fresh ? 'ok' : 'warn');
   } catch (e) { console.error(e); err(t('xl.fail')); } finally { XL.busy = false; xlDraw(); }
@@ -12703,13 +12729,13 @@ Object.assign(ACT, {
 });
 Object.assign(I18N.id, {
   'xl.btn': 'Ekspor Excel', 'xl.title': 'Ekspor ke Excel', 'xl.hint': 'Centang data yang ingin dikirim ke Excel. Nama barang selalu ikut. Pilihan Anda diingat di perangkat ini.',
-  'xl.g_barang': 'Jenis barang', 'xl.g_stok': 'Jumlah stok', 'xl.g_harga': 'Harga', 'xl.g_jual': 'Jumlah terjual',
+  'xl.g_barang': 'Jenis barang', 'xl.g_stok': 'Jumlah stok', 'xl.g_gerak': 'Pergerakan stok', 'xl.c_outlet': 'Outlet', 'xl.c_open': 'Stok awal', 'xl.c_inq': 'Masuk', 'xl.c_out': 'Terjual / keluar', 'xl.c_other': 'Lainnya ±', 'xl.c_close': 'Stok akhir', 'xl.no_moves': 'Pergerakan stok tidak bisa dibaca: {e} Coba lagi, atau hapus centang "Pergerakan stok".', 'iv.hint_xl': 'Stok awal + masuk − terjual ± lainnya = stok akhir. Lainnya = kemas ulang, opname / koreksi, retur.', 'xl.g_harga': 'Harga', 'xl.g_jual': 'Jumlah terjual',
   'xl.c_name': 'Nama barang', 'xl.c_sku': 'Barcode / SKU', 'xl.c_cat': 'Kategori', 'xl.c_unit': 'Satuan', 'xl.c_supplier': 'Pemasok',
   'xl.c_stock': 'Stok total', 'xl.c_shelf': 'Stok rak', 'xl.c_wh': 'Stok gudang', 'xl.c_min': 'Stok minimum',
   'xl.c_retail': 'Harga eceran', 'xl.c_whole': 'Harga grosir', 'xl.c_cost': 'Harga modal', 'xl.c_vcost': 'Nilai stok (modal)', 'xl.c_margin': 'Margin %',
   'xl.c_sold': 'Terjual', 'xl.c_omzet': 'Nilai penjualan', 'xl.c_inv': 'Jumlah nota',
   'xl.c_last_date': 'Masuk terakhir', 'xl.c_last_sup': 'Pemasok terakhir', 'xl.c_last_price': 'Harga masuk terakhir',
-  'xl.period': 'Periode penjualan', 'xl.which': 'Barang yang dikirim', 'xl.w_all': 'Semua barang', 'xl.w_ada': 'Yang ada stoknya', 'xl.w_low': 'Stok menipis', 'xl.w_habis': 'Stok habis', 'xl.w_sold': 'Yang terjual di periode ini',
+  'xl.period': 'Periode', 'xl.which': 'Barang yang dikirim', 'xl.w_all': 'Semua barang', 'xl.w_ada': 'Yang ada stoknya', 'xl.w_low': 'Stok menipis', 'xl.w_habis': 'Stok habis', 'xl.w_sold': 'Yang terjual di periode ini',
   'xl.sum': '{n} barang · {k} kolom', 'xl.sum_sold': 'Barang yang terjual di periode ini · {k} kolom', 'xl.go': 'Buat file Excel', 'xl.busy': 'Menyiapkan…',
   'xl.none_col': 'Centang minimal satu data.', 'xl.no_rows': 'Tidak ada barang yang cocok dengan pilihan ini.', 'xl.no_sales': 'Data penjualan tidak bisa dibaca: {e} Coba lagi, atau hapus centang "Jumlah terjual".',
   'xl.fail': 'File Excel gagal dibuat. Coba lagi.', 'xl.done': 'File Excel siap: {n} barang', 'xl.done_offline': 'File Excel siap: {n} barang. Tanpa internet: stok dari data terakhir di perangkat ini.',
@@ -12718,18 +12744,301 @@ Object.assign(I18N.id, {
 });
 Object.assign(I18N.ar, {
   'xl.btn': 'تصدير Excel', 'xl.title': 'تصدير إلى Excel', 'xl.hint': 'اختر المعلومات التي تريد إرسالها إلى Excel. اسم البضاعة موجود دائمًا. يتذكر هذا الجهاز اختيارك.',
-  'xl.g_barang': 'نوع البضاعة', 'xl.g_stok': 'الكمية', 'xl.g_harga': 'الأثمان', 'xl.g_jual': 'الكمية المباعة',
+  'xl.g_barang': 'نوع البضاعة', 'xl.g_stok': 'الكمية', 'xl.g_gerak': 'حركة المخزون', 'xl.c_outlet': 'الفرع', 'xl.c_open': 'مخزون البداية', 'xl.c_inq': 'الوارد', 'xl.c_out': 'المباع / الخارج', 'xl.c_other': 'أخرى ±', 'xl.c_close': 'مخزون النهاية', 'xl.no_moves': 'تعذرت قراءة حركة المخزون: {e} أعد المحاولة أو أزل علامة «حركة المخزون».', 'iv.hint_xl': 'مخزون البداية + الوارد − المباع ± أخرى = مخزون النهاية. أخرى = إعادة التعبئة والجرد والتصحيح والمرتجع.',
+  'xl.g_harga': 'الأثمان', 'xl.g_jual': 'الكمية المباعة',
   'xl.c_name': 'اسم البضاعة', 'xl.c_sku': 'الباركود', 'xl.c_cat': 'الفئة', 'xl.c_unit': 'الوحدة', 'xl.c_supplier': 'المورد',
   'xl.c_stock': 'المخزون الكلي', 'xl.c_shelf': 'على الرف', 'xl.c_wh': 'في المستودع', 'xl.c_min': 'الحد الأدنى',
   'xl.c_retail': 'سعر التجزئة', 'xl.c_whole': 'سعر الجملة', 'xl.c_cost': 'سعر التكلفة', 'xl.c_vcost': 'قيمة المخزون (تكلفة)', 'xl.c_margin': 'الهامش %',
   'xl.c_sold': 'الكمية المباعة', 'xl.c_omzet': 'قيمة المبيعات', 'xl.c_inv': 'عدد الفواتير',
   'xl.c_last_date': 'آخر وارد', 'xl.c_last_sup': 'مورد آخر وارد', 'xl.c_last_price': 'سعر آخر وارد',
-  'xl.period': 'فترة المبيعات', 'xl.which': 'البضاعة المرسلة', 'xl.w_all': 'كل البضاعة', 'xl.w_ada': 'ما له مخزون', 'xl.w_low': 'المخزون القليل', 'xl.w_habis': 'النافد', 'xl.w_sold': 'ما بيع في هذه الفترة',
+  'xl.period': 'الفترة', 'xl.which': 'البضاعة المرسلة', 'xl.w_all': 'كل البضاعة', 'xl.w_ada': 'ما له مخزون', 'xl.w_low': 'المخزون القليل', 'xl.w_habis': 'النافد', 'xl.w_sold': 'ما بيع في هذه الفترة',
   'xl.sum': '{n} صنف · {k} عمود', 'xl.sum_sold': 'البضاعة المباعة في هذه الفترة · {k} عمود', 'xl.go': 'إنشاء ملف Excel', 'xl.busy': 'جارٍ التحضير…',
   'xl.none_col': 'اختر معلومة واحدة على الأقل.', 'xl.no_rows': 'لا توجد بضاعة مطابقة لهذا الاختيار.', 'xl.no_sales': 'تعذّرت قراءة المبيعات: {e} حاول مرة أخرى، أو ألغِ اختيار «الكمية المباعة».',
   'xl.fail': 'تعذّر إنشاء ملف Excel. حاول مرة أخرى.', 'xl.done': 'ملف Excel جاهز: {n} صنف', 'xl.done_offline': 'ملف Excel جاهز: {n} صنف. بلا إنترنت: المخزون من آخر بيانات في هذا الجهاز.',
   'xl.i_head': 'معلومات', 'xl.i_store': 'المتجر', 'xl.i_made': 'أُنشئ', 'xl.i_stock': 'المخزون بتاريخ', 'xl.i_offline': 'آخر بيانات في هذا الجهاز (بلا إنترنت)', 'xl.i_rows': 'عدد الأصناف', 'xl.i_note': 'المبيعات',
   'xl.i_sold': 'الفواتير الملغاة لا تُحسب؛ القيمة لكل سطر قبل خصم الفاتورة.', 'xl.i_nocost': 'أصناف بلا سعر تكلفة', 'xl.i_vcost': 'إجمالي قيمة المخزون (تكلفة)'
+});
+
+/* ========== v86 Laporan inventaris ==========
+   (owner 2026-12-30: «I would like the Khair application to have a complete Inventory Management and Reporting System, similar to the
+   inventory report shown in the attached Majoo screenshot … Total Inventory Asset Value … Edit / Update Cost Price … keep a record of
+   previous cost prices»). Owner, manager, accountant. Three tabs:
+     stok    — a period's opening stock, in, sold, other movements (repack, counts / corrections, returns) and balance per product, the
+               cost and the value (cost × balance), Excel with a title block like Majoo's. Server: `stock_report` (one light read, kept 2 min).
+     modal   — "Daftar harga modal" (v81) with "Ubah" on every line: the owner's change applies at once, the manager's and the
+               accountant's goes to the owner's approvals; the total value follows.
+     riwayat — every change of a cost: day, old → new, what caused it, who (`cost_history`).
+   Costs and values only for whoever sees costs (canSeeCost); no margin here except the owner's column in the cost list. A stock below 0
+   is worth 0 and switched-off products are left out, exactly as Keuangan counts the stock. */
+const IV = { tab: 'stok', preset: 'month', from: '', to: '', q: '', cat: '', which: 'all', data: null, err: '', seq: 0, cache: {}, boot: 0,
+  h: { preset: '30d', from: '', to: '', list: null, err: '', seq: 0 } };
+const IV_TTL = 120000, IV_WHICH = ['all', 'ada', 'gerak', 'habis', 'minus', 'nocost'];
+const ivTabs = () => canSeeCost() ? ['stok', 'modal', 'riwayat'] : ['stok'];
+const ivOutlet = () => settings().store_name || 'Khair Mart';
+const ivPeriod = (a, b) => a === b ? fmtDate(a) : `${fmtDate(a)} – ${fmtDate(b)}`;
+/** A preset, or two typed dates (the other one follows the one just typed; at most a year, never after today). */
+function ivFixRange(o, edited) {
+  if (o.preset !== 'custom' || !o.from || !o.to) [o.from, o.to] = gsRange(o.preset === 'custom' ? '30d' : o.preset);
+  const T = today(); if (o.to > T) o.to = T; if (o.from > T) o.from = T;
+  if (o.from > o.to) { if (edited === 'from') o.to = o.from; else o.from = o.to; }
+  if (daysBetween(o.from, o.to) > 365) { if (edited === 'from') o.to = addDays(o.from, 365); else o.from = addDays(o.to, -365); toast(t('gs.max_year'), 'warn'); }
+}
+const ivPresetsHTML = (o, act, id) => `<div class="chips" id="${id}-presets">${GS_PRESETS.map(p => `<button class="chip ${o.preset === p ? 'on' : ''}" aria-pressed="${o.preset === p}" data-act="${act}" data-p="${p}">${esc(t(p === 'custom' ? 'act.custom' : p === '30d' ? 'act.30d' : 'pr.' + p))}</button>`).join('')}</div>
+  <span id="${id}-dates" ${o.preset === 'custom' ? '' : 'hidden'}><label class="f" style="margin:0">${esc(t('from'))} <input class="input" type="date" id="${id}-from" value="${esc(o.from)}" max="${esc(today())}" style="width:auto"></label>
+    <label class="f" style="margin:0">${esc(t('to'))} <input class="input" type="date" id="${id}-to" value="${esc(o.to)}" max="${esc(today())}" style="width:auto"></label></span>`;
+/** Where each product stands now: the report's own numbers when it is read, else this device's. */
+function ivNow() {
+  const m = new Map((IV.data ? IV.data.rows : []).map(r => [String(r.id), r])), see = canSeeCost(), o = { value: 0, n: 0, have: 0, nocost: 0, minus: 0, empty: 0, offN: 0, offV: 0, cats: new Map() };
+  S.products.forEach(p => {
+    const r = m.get(String(p.id)), st = r ? num(r.stock) : num(p.stock), cost = see ? int(r && r.cost !== undefined ? r.cost : p.cost_price) : 0, v = Math.round(Math.max(0, st) * cost);
+    if (p.active === false) { if (st > 0) { o.offN++; o.offV += v; } return; }
+    o.n++; o.value += v; if (st > 0) o.have++; else if (st < 0) o.minus++; else o.empty++;
+    if (!(cost > 0)) o.nocost++;
+    const k = p.category || '—', c = o.cats.get(k) || { n: 0, v: 0 }; c.n++; c.v += v; o.cats.set(k, c);
+  });
+  return o;
+}
+/** The report's lines: active products, with the period's numbers. */
+function ivRows() {
+  if (!IV.data) return [];
+  const m = new Map(IV.data.rows.map(r => [String(r.id), r])), q = norm(IV.q);
+  return S.products.filter(p => p.active !== false && m.has(String(p.id)) && (!IV.cat || p.category === IV.cat) && (!q || norm(p.name + ' ' + (p.sku || '') + ' ' + (p.category || '')).includes(q))).map(p => {
+    const r = m.get(String(p.id)), cost = int(r.cost), other = roundQty(num(r.adj) + num(r.kemas) + num(r.retur));
+    return { p, r, cost, other, value: Math.round(Math.max(0, num(r.close)) * cost) };
+  }).filter(x => IV.which === 'ada' ? num(x.r.close) > 0 : IV.which === 'habis' ? num(x.r.close) === 0 : IV.which === 'minus' ? num(x.r.close) < 0
+    : IV.which === 'nocost' ? !(x.cost > 0) : IV.which === 'gerak' ? ['in', 'sold', 'adj', 'kemas', 'retur'].some(k => num(x.r[k])) : true)
+    .sort((a, b) => a.p.name.localeCompare(b.p.name));
+}
+RENDER.inventaris = function () {
+  if (!canAudit()) { go('pos'); return; }
+  if (!ivTabs().includes(IV.tab)) IV.tab = 'stok';
+  if (IV.which === 'nocost' && !canSeeCost()) IV.which = 'all';
+  ivFixRange(IV); ivFixRange(IV.h);
+  $('#view-inventaris').innerHTML = `<div class="view-head"><h1>${esc(t('nav.inventaris'))}</h1>
+      <button class="btn sm" data-act="xl-open" id="iv-choose">${ic('gear')} ${esc(t('iv.choose'))}</button><button class="btn sm" data-act="iv-refresh">${ic('refresh')} ${esc(t('refresh'))}</button></div>
+    <div class="kpis" id="iv-kpis"></div>
+    ${ivTabs().length > 1 ? `<div class="chips gd-tabs" role="tablist" id="iv-tabs">${ivTabs().map(k => `<button class="chip ${IV.tab === k ? 'on' : ''}" role="tab" aria-selected="${IV.tab === k}" data-act="iv-tab" data-tab="${k}">${esc(t('iv.tab_' + k))}</button>`).join('')}</div>` : ''}
+    <div id="iv-body"></div>`;
+  ivDrawKpis();
+  ({ stok: ivStokTab, modal: ivCostTab, riwayat: ivHistTab })[IV.tab]($('#iv-body'));
+  ivLoad();
+};
+function ivDrawKpis() {
+  const box = $('#iv-kpis'); if (!box) return;
+  const o = ivNow(), see = canSeeCost(), at = IV.data ? t('iv.as_of', { d: fmtDateTime(IV.data.at) }) : t('iv.device');
+  const k = (id, label, v, sub, act, cls) => `<${act ? 'button' : 'div'} class="kpi ${cls || ''}" ${act ? `data-act="iv-which" data-w="${act}" style="text-align:start;font:inherit;color:inherit;cursor:pointer"` : ''} data-kpi="${id}"><div class="k">${esc(label)}</div><div class="v num">${v}</div>${sub ? `<div class="s">${esc(sub)}</div>` : ''}</${act ? 'button' : 'div'}>`;
+  box.innerHTML = (see ? k('iv-value', t('iv.k_value'), fmtRp(o.value), at, '', 'hl') : '')
+    + k('iv-items', t('iv.k_items'), fmtNum(o.n), t('iv.k_items_s', { a: fmtNum(o.have), b: fmtNum(o.empty) }))
+    + (see ? k('iv-nocost', t('iv.k_nocost'), `<span class="${o.nocost ? 'red' : ''}">${fmtNum(o.nocost)}</span>`, t('iv.k_nocost_s'), 'nocost') : '')
+    + k('iv-minus', t('iv.k_minus'), `<span class="${o.minus ? 'red' : ''}">${fmtNum(o.minus)}</span>`, t('iv.k_minus_s'), 'minus');
+}
+/** The report of the chosen period (kept 2 minutes); a product this device does not know yet → the product list is read again first. */
+async function ivLoad(force) {
+  const seq = ++IV.seq, k = IV.from + '|' + IV.to, from = IV.from, to = IV.to, c = IV.cache[k];
+  if (force) IV.cache = {};
+  if (!force && c && Date.now() - c.at < IV_TTL) { IV.data = c.data; IV.err = ''; ivDrawKpis(); ivDrawStok(); return; }
+  if (IV.data && (IV.data.from !== from || IV.data.to !== to)) { const l = $('#iv-list'); if (l) l.style.opacity = '.5'; }
+  try {
+    const r = await api('stock_report', { from, to });
+    IV.cache[k] = { at: Date.now(), data: r };
+    if (seq !== IV.seq) return;
+    IV.data = r; IV.err = '';
+    const known = new Set(S.products.map(p => String(p.id)));
+    if (r.rows.some(x => !known.has(String(x.id))) && Date.now() - IV.boot > 60000) { IV.boot = Date.now(); refreshData(true); } // draws the view again
+  } catch (e) { if (seq !== IV.seq) return; IV.err = errMsg(e); if (IV.data && (IV.data.from !== from || IV.data.to !== to)) IV.data = null; } // never another period's numbers
+  ivDrawKpis(); ivDrawStok(); if (IV.tab === 'modal') drawCostList();
+}
+function ivStokTab(body) {
+  body.innerHTML = `<div class="toolbar">${ivPresetsHTML(IV, 'iv-preset', 'iv')}</div>
+    <div class="toolbar"><input class="input" id="iv-q" type="search" placeholder="${esc(t('prod.search_ph'))}" aria-label="${esc(t('prod.search_ph'))}" value="${esc(IV.q)}">
+      <select class="input" id="iv-cat" aria-label="${esc(t('category'))}"><option value="">${esc(t('all_categories'))}</option>${categories().map(c => `<option ${IV.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <select class="input" id="iv-which" aria-label="${esc(t('iv.which'))}">${IV_WHICH.filter(w => w !== 'nocost' || canSeeCost()).map(w => `<option value="${w}" ${IV.which === w ? 'selected' : ''}>${esc(t('iv.w_' + w))}</option>`).join('')}</select>
+      <button class="btn primary" data-act="iv-xl" id="iv-xl">${ic('download')} ${esc(t('iv.xl'))}</button></div>
+    <div id="iv-err" role="alert"></div><p class="small muted" id="iv-sum" style="margin:0 0 8px"></p><div id="iv-list"></div><div id="iv-cats"></div>`;
+  const q = $('#iv-q', body);
+  q.addEventListener('input', debounce(() => { IV.q = q.value; ivDrawStok(); }, 150));
+  $('#iv-cat', body).onchange = e => { IV.cat = e.target.value; ivDrawStok(); };
+  $('#iv-which', body).onchange = e => { IV.which = e.target.value; ivDrawStok(); };
+  ['from', 'to'].forEach(k => { $('#iv-' + k, body).onchange = e => { IV[k] = e.target.value || today(); ivFixRange(IV, k); $('#iv-from').value = IV.from; $('#iv-to').value = IV.to; ivLoad(); }; });
+  ivDrawStok();
+}
+function ivDrawStok() {
+  const box = $('#iv-list'); if (!box) return;
+  box.style.opacity = '';
+  $('#iv-err').innerHTML = IV.err ? `<div class="notice red small">${esc(t('iv.err', { e: IV.err }))}</div>` : '';
+  if (!IV.data) { $('#iv-sum').textContent = ''; $('#iv-cats').innerHTML = ''; box.innerHTML = IV.err ? '' : `<div class="empty">${esc(t('loading'))}</div>`; return; }
+  const D = IV.data, rows = ivRows(), see = canSeeCost() && D.see_cost !== false, past = D.to < today(), unit = p => p.unit || 'pcs', LIMIT = 500;
+  const sg = v => !v ? '<span class="muted">0</span>' : v > 0 ? '+' + fmtQty(v) : '−' + fmtQty(-v), n0 = v => num(v) ? fmtQty(v) : '<span class="muted">0</span>';
+  const parts = r => [['kemas', r.kemas], ['adj', r.adj], ['retur', r.retur]].filter(x => num(x[1])).map(x => `${t('iv.o_' + x[0])} ${num(x[1]) > 0 ? '+' : '−'}${fmtQty(Math.abs(x[1]))}`).join(' · ');
+  $('#iv-sum').textContent = `${t('iv.sum', { n: fmtNum(rows.length), p: ivPeriod(D.from, D.to), o: ivOutlet() })} · ${t('iv.made', { d: fmtDateTime(D.at) })}${past && see ? ' · ' + t('iv.past') : ''}`;
+  box.innerHTML = `<div class="tbl-wrap"><table class="tbl" id="iv-table"><thead><tr><th>${esc(t('product'))}</th><th class="hide-phone">${esc(t('iv.c_outlet'))}</th><th class="r">${esc(t('iv.c_open'))}</th><th class="r">${esc(t('iv.c_in'))}</th><th class="r">${esc(t('iv.c_sold'))}</th><th class="r">${esc(t('iv.c_other'))}</th><th class="r">${esc(t('iv.c_close'))}</th><th>${esc(t('iv.c_unit'))}</th>${see ? `<th class="r">${esc(t('iv.c_cost'))}</th><th class="r">${esc(t('iv.c_value'))}</th>` : ''}</tr></thead><tbody>
+    ${rows.slice(0, LIMIT).map(({ p, r, cost, other, value }) => `<tr class="click" data-act="iv-card" data-id="${esc(p.id)}" data-pid="${esc(p.id)}"><td><b>${esc(p.name)}</b><div class="small muted">${esc(p.sku || '—')} · ${esc(p.category || '—')}</div><div class="small num show-phone">${esc(t('iv.c_close'))} <b><bdi>${fmtQty(r.close)} ${esc(unit(p))}</bdi></b>${see && cost > 0 ? ` · <bdi>${fmtRp(value)}</bdi>` : ''}</div></td>
+      <td class="hide-phone small">${esc(ivOutlet())}</td><td class="r num" data-c="open">${n0(r.open)}</td><td class="r num green" data-c="in">${n0(r.in)}</td><td class="r num" data-c="sold">${n0(r.sold)}</td>
+      <td class="r num" data-c="other">${sg(other)}${parts(r) ? `<div class="small muted">${esc(parts(r))}</div>` : ''}</td><td class="r num" data-c="close"><b class="${num(r.close) < 0 ? 'red' : ''}">${fmtQty(r.close)}</b></td><td class="small">${esc(unit(p))}</td>
+      ${see ? `<td class="r num" data-c="cost">${cost > 0 ? fmtRp(cost) : `<span class="badge red">${esc(t('hm.no_cost'))}</span>`}</td><td class="r num" data-c="value"><b>${cost > 0 ? fmtRp(value) : '—'}</b></td>` : ''}</tr>`).join('') || `<tr><td colspan="10" class="empty">${esc(t('no_data'))}</td></tr>`}</tbody>
+    ${see && rows.length ? `<tfoot><tr class="gd-bal"><td colspan="8"><b>${esc(t('iv.total', { n: fmtNum(rows.length) }))}</b><div class="num show-phone"><b><bdi>${fmtRp(sum(rows, x => x.value))}</bdi></b></div></td><td colspan="2" class="r num"><b id="iv-total">${fmtRp(sum(rows, x => x.value))}</b></td></tr></tfoot>` : ''}</table></div>
+    ${rows.length > LIMIT ? `<p class="small muted">${esc(t('iv.more', { a: fmtNum(LIMIT), n: fmtNum(rows.length) }))}</p>` : ''}<p class="small muted">${esc(t('iv.hint'))}</p>`;
+  // the value per category, as it is now
+  const o = ivNow(), cats = [...o.cats].sort((a, b) => b[1].v - a[1].v);
+  $('#iv-cats').innerHTML = !see ? '' : `<details class="panel" id="iv-bycat" style="margin-top:12px"><summary class="ph" style="cursor:pointer;padding:12px 14px"><b>${esc(t('iv.bycat'))}</b></summary><div class="pb" style="padding:0 14px 12px"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>${esc(t('category'))}</th><th class="r">${esc(t('iv.k_items'))}</th><th class="r">${esc(t('iv.c_value'))}</th><th class="r">%</th></tr></thead><tbody>
+    ${cats.map(([c, x]) => `<tr data-cat="${esc(c)}"><td>${esc(c)}</td><td class="r num">${fmtNum(x.n)}</td><td class="r num">${fmtRp(x.v)}</td><td class="r num muted">${o.value ? fmtPct(x.v / o.value * 100) : '—'}</td></tr>`).join('')}</tbody></table></div>
+    ${o.offN ? `<p class="small muted" id="iv-off">${esc(t('iv.off', { n: fmtNum(o.offN), v: fmtRp(o.offV) }))}</p>` : ''}</div></details>`;
+}
+/** The report as an Excel file laid out like Majoo's: title, period, category, outlet, when it was made, then the table and its total. */
+async function ivExcel() {
+  if (!IV.data) { toast(t('loading'), 'warn'); return; }
+  const D = IV.data, rows = ivRows(), see = canSeeCost() && D.see_cost !== false, own = ivOutlet();
+  if (!rows.length) { toast(t('no_data'), 'warn'); return; }
+  const total = sum(rows, x => x.value), C = (k, kind, width) => ({ head: t('iv.c_' + k), kind, width });
+  const cols = [{ head: t('xl.c_sku'), kind: 'text', width: 18 }, { head: t('xl.c_name'), kind: 'text', width: 42 }, { head: t('category'), kind: 'text', width: 20 }, C('outlet', 'text', 14), C('open', 'qty', 12), C('in', 'qty', 11), C('sold', 'qty', 11), C('other', 'qty', 13), C('close', 'qty', 12), C('unit', 'text', 9)]
+    .concat(see ? [{ head: t('iv.x_cost'), kind: 'money', width: 19 }, { head: t('iv.x_value'), kind: 'money', width: 21 }] : []);
+  const filt = [IV.which !== 'all' ? t('iv.w_' + IV.which) : '', IV.q.trim() ? `"${IV.q.trim()}"` : ''].filter(Boolean).join(' · ');
+  const top = [[`${t('iv.title')} — ${own}`], [`${t('iv.period')}: ${ivPeriod(D.from, D.to)}`], [`${t('category')}: ${IV.cat || t('all_categories')} · ${t('iv.c_outlet')}: ${own}${filt ? ` · ${filt}` : ''}`], [`${t('iv.made', { d: fmtDateTime(D.at) })} WIB · ${S.user}`]];
+  if (see) top.push([{ v: `${t('iv.k_value')}: ${fmtRp(total)}${D.to < today() ? ` (${t('iv.past')})` : ''}`, kind: 'text' }]);
+  try {
+    KXlsx.save(`laporan-stok-${D.from}_${D.to}.xlsx`, await KXlsx.make([{ name: t('iv.tab_stok'), rtl: S.lang === 'ar', filter: true, top, cols,
+      rows: rows.map(({ p, r, cost, other, value }) => [p.sku || '', p.name, p.category || '', own, num(r.open), num(r.in), num(r.sold), other, num(r.close), p.unit || 'pcs'].concat(see ? [xlMoney(cost), cost > 0 ? value : ''] : [])),
+      total: see ? ['', t('iv.total', { n: fmtNum(rows.length) }), '', '', '', '', '', '', '', '', '', total] : null }]));
+    toast(t('xl.done', { n: fmtNum(rows.length) }), 'ok');
+  } catch (e) { console.error(e); toast(t('xl.fail'), 'err'); }
+}
+
+/* ---- Ubah harga modal ---- */
+const ivCostNote = () => t(isOwner() ? 'iv.e_owner' : 'iv.e_ask');
+/** A changed cost everywhere it is shown: the product, the reports already read, the total. */
+function ivCostChanged(product) {
+  upsertLocal(S.products, product); applyData({ products: S.products }); applyPendingStockFor(product.id); saveCache();
+  Object.values(IV.cache).concat({ data: IV.data }).forEach(c => ((c.data && c.data.rows) || []).forEach(r => { if (String(r.id) === String(product.id) && r.cost !== undefined) r.cost = int(product.cost_price); }));
+  IV.h.list = null;
+  if (S.view === 'inventaris') { ivDrawKpis(); ivDrawStok(); drawCostList(); if (IV.tab === 'riwayat') ivLoadHist(); }
+}
+const ivWhy = c => t('iv.s_' + (['ubah', 'masuk', 'kemas', 'impor'].includes(c.source) ? c.source : 'koreksi'));
+const ivChangeHTML = c => `<b class="num">${c.from > 0 ? fmtRp(c.from) : esc(t('hm.no_cost'))} → ${fmtRp(c.to)}</b>${c.from > 0 ? ` <span class="small num ${c.to > c.from ? 'red' : 'green'}">${c.to > c.from ? '+' : '−'}${fmtPct(Math.abs(c.to - c.from) / c.from * 100)}</span>` : ''}`;
+function openCostEdit(p) {
+  if (!p || !canSeeCost()) { toast(t('ro.denied'), 'warn'); return; }
+  const cost = int(p.cost_price), row = IV.data && IV.data.rows.find(r => String(r.id) === String(p.id)), stock = row ? num(row.stock) : num(p.stock), lp = HMC.last && HMC.last[String(p.id)], all = ivNow().value;
+  const worth = c => Math.round(Math.max(0, stock) * c);
+  const el = openModal({
+    title: t('iv.e_title'), id: 'iv-cost-modal',
+    body: `<p style="margin-top:0"><b>${esc(p.name)}</b><br><span class="small muted">${esc(p.sku || '—')} · ${esc(t('stock_now'))}: <span class="num">${fmtQty(stock)}</span> ${esc(p.unit || 'pcs')}</span></p>
+      <p style="margin:0 0 10px">${esc(t('iv.e_now'))}: <b class="num" id="ic-now">${cost > 0 ? fmtRp(cost) : esc(t('hm.no_cost'))}</b></p>
+      <div class="field"><label class="f" for="ic-cost">${esc(t('iv.e_new'))} *</label><input class="input num" id="ic-cost" inputmode="numeric" autocomplete="off">
+        ${lp && int(lp.cost_price) !== cost ? `<button type="button" class="btn xs" id="ic-last" style="margin-top:6px">${esc(t('iv.e_last', { v: fmtRp(lp.cost_price), d: fmtDate(lp.purchase_date) }))}</button>` : ''}</div>
+      <div class="field"><label class="f" for="ic-reason">${esc(t('reason'))} *</label><input class="input" id="ic-reason" maxlength="200" placeholder="${esc(t('iv.e_reason_ph'))}"></div>
+      <div class="notice small" id="ic-effect" hidden></div>
+      <p class="small muted" id="ic-note">${esc(ivCostNote())}</p>
+      <div id="ic-res"></div><div class="red" id="ic-err" role="alert"></div>
+      <h3 style="margin:14px 0 6px;font-size:15px">${esc(t('iv.e_hist'))}</h3><div id="ic-hist"><div class="small muted">${esc(t('loading'))}</div></div>`,
+    foot: `<button class="btn" data-act="modal-close">${esc(t('close'))}</button><button class="btn primary" id="ic-save">${esc(t(isOwner() ? 'save' : 'iv.e_send'))}</button>`
+  });
+  const inp = $('#ic-cost', el), eff = $('#ic-effect', el), err = $('#ic-err', el);
+  const effect = () => {
+    const c = moneyVal(inp.value); err.textContent = '';
+    eff.hidden = inp.value.trim() === ''; if (eff.hidden) return;
+    const sell = int(p.retail_price);
+    eff.innerHTML = `<div>${esc(t('iv.e_worth'))}: <span class="num">${fmtRp(worth(cost))}</span> → <b class="num" id="ic-worth">${fmtRp(worth(c))}</b><br>${esc(t('iv.k_value'))}: <span class="num">${fmtRp(all)}</span> → <b class="num" id="ic-total">${fmtRp(all - worth(cost) + worth(c))}</b>${sell > 0 && c > sell ? `<br><span class="red">${esc(t('iv.e_over', { v: fmtRp(sell) }))}</span>` : ''}</div>`;
+  };
+  inp.addEventListener('input', () => setTimeout(effect, 0));
+  if ($('#ic-last', el)) $('#ic-last', el).onclick = () => { inp.value = fmtNum(lp.cost_price); effect(); $('#ic-reason', el).focus(); };
+  const hist = async () => {
+    const box = $('#ic-hist', el);
+    try {
+      const r = await api('cost_history', { product_id: p.id }); if (!el.isConnected) return;
+      box.innerHTML = r.changes.length ? `<div class="tbl-wrap"><table class="tbl" id="ic-hist-table"><tbody>${r.changes.map(c => `<tr><td class="num small">${esc(fmtDateTime(c.at, c.date))}</td><td>${ivChangeHTML(c)}<div class="small muted">${esc([ivWhy(c), c.note, c.user].filter(Boolean).join(' · '))}</div></td></tr>`).join('')}</tbody></table></div>` : `<p class="small muted" style="margin:0">${esc(t('iv.h_none_one'))}</p>`;
+    } catch (e) { if (el.isConnected) box.innerHTML = `<p class="small red" style="margin:0">${esc(errMsg(e))}</p>`; }
+  };
+  hist();
+  const save = $('#ic-save', el);
+  save.onclick = async () => {
+    const c = moneyVal(inp.value), reason = $('#ic-reason', el).value.trim();
+    if (!(c > 0)) { err.textContent = t('iv.e_need'); inp.focus(); return; }
+    if (c === cost) { err.textContent = t('price.nothing'); inp.focus(); return; }
+    if (!reason) { err.textContent = `${t('required')}: ${t('reason')}`; $('#ic-reason', el).focus(); return; }
+    save.disabled = true; err.textContent = '';
+    try {
+      const res = await api('change_price', { product_id: p.id, cost_price: c, reason });
+      if (res.applied) { ivCostChanged(res.product); closeModal(); toast(t('iv.e_done', { v: fmtRp(ivNow().value) }), 'ok', 5000); }
+      else {
+        $('#ic-res', el).innerHTML = `<div class="exit-box perlu_cek" id="ic-pending"><div class="st">${esc(t('iv.e_sent'))}</div><div>${esc(t('apr.request_id'))}: <b>${esc(res.request_id)}</b></div></div>`;
+        save.hidden = true; inp.disabled = true; trackMyRequest(res.request_id, 'price', t('notif.price', { name: p.name }));
+      }
+    } catch (e) { err.textContent = errMsg(e); save.disabled = false; }
+  };
+}
+
+/* ---- Riwayat harga modal ---- */
+function ivHistTab(body) {
+  body.innerHTML = `<p class="small muted" style="margin-top:0">${esc(t('iv.h_hint'))}</p><div class="toolbar">${ivPresetsHTML(IV.h, 'iv-hpreset', 'ih')}
+      <button class="btn sm" data-act="iv-hxl" id="ih-xl">${ic('download')} Excel</button></div><div id="ih-list"></div>`;
+  ['from', 'to'].forEach(k => { $('#ih-' + k, body).onchange = e => { IV.h[k] = e.target.value || today(); ivFixRange(IV.h, k); $('#ih-from').value = IV.h.from; $('#ih-to').value = IV.h.to; ivLoadHist(); }; });
+  ivLoadHist();
+}
+async function ivLoadHist() {
+  const H = IV.h, seq = ++H.seq, box = $('#ih-list'); if (!box) return;
+  box.innerHTML = `<div class="empty">${esc(t('loading'))}</div>`;
+  try { const r = await api('cost_history', { from: H.from, to: H.to }); if (seq !== H.seq) return; H.list = r.changes; H.err = ''; } catch (e) { if (seq !== H.seq) return; H.list = null; H.err = errMsg(e); }
+  if (!box.isConnected) return;
+  box.innerHTML = H.err ? `<div class="notice red small">${esc(H.err)}</div>` : `<div class="tbl-wrap"><table class="tbl" id="ih-table"><thead><tr><th>${esc(t('date'))}</th><th>${esc(t('product'))}</th><th>${esc(t('iv.h_change'))}</th><th>${esc(t('iv.h_why'))}</th></tr></thead><tbody>
+    ${H.list.map(c => `<tr class="click" data-act="iv-cost" data-id="${esc(c.product_id)}"><td class="num small">${esc(fmtDateTime(c.at, c.date))}</td><td><b>${esc(c.name)}</b></td><td>${ivChangeHTML(c)}</td><td class="small">${esc(ivWhy(c))}<div class="muted">${esc([c.note, c.user].filter(Boolean).join(' · '))}</div></td></tr>`).join('') || `<tr><td colspan="4" class="empty">${esc(t('iv.h_none'))}</td></tr>`}</tbody></table></div>`;
+}
+async function ivHistExcel() {
+  const H = IV.h; if (!H.list || !H.list.length) { toast(t('no_data'), 'warn'); return; }
+  try {
+    KXlsx.save(`riwayat-harga-modal-${H.from}_${H.to}.xlsx`, await KXlsx.make([{ name: t('iv.tab_riwayat'), rtl: S.lang === 'ar', filter: true, top: [[`${t('iv.tab_riwayat')} — ${ivOutlet()}`], [`${t('iv.period')}: ${ivPeriod(H.from, H.to)}`]],
+      cols: [[t('date'), 'text', 18], [t('xl.c_sku'), 'text', 18], [t('xl.c_name'), 'text', 42], [t('iv.x_old'), 'money', 18], [t('iv.x_new'), 'money', 18], [t('iv.h_why'), 'text', 20], [t('iv.x_note'), 'text', 40], [t('iv.x_who'), 'text', 16]].map(([head, kind, width]) => ({ head, kind, width })),
+      rows: H.list.map(c => [fmtDateTime(c.at, c.date), (prodById(c.product_id) || {}).sku || '', c.name, xlMoney(c.from), xlMoney(c.to), ivWhy(c), c.note, c.user]) }]));
+  } catch (e) { console.error(e); toast(t('xl.fail'), 'err'); }
+}
+const ivPreset = (o, p) => { o.preset = p; ivFixRange(o); RENDER.inventaris(); };
+Object.assign(ACT, {
+  'hm-open': () => { IV.tab = 'modal'; go('inventaris', true); }, // Produk → "Daftar harga modal"
+  'iv-tab': el => { if (ivTabs().includes(el.dataset.tab)) { IV.tab = el.dataset.tab; RENDER.inventaris(); } },
+  'iv-refresh': () => { IV.cache = {}; HMC.at = 0; IV.h.list = null; refreshData(true).then(ok => { if (!ok && S.view === 'inventaris') RENDER.inventaris(); }); },
+  'iv-preset': el => ivPreset(IV, el.dataset.p),
+  'iv-hpreset': el => ivPreset(IV.h, el.dataset.p),
+  'iv-which': el => { if (el.dataset.w === 'nocost' && IV.tab === 'modal') { HMC.zero = true; } else { IV.tab = 'stok'; IV.which = el.dataset.w; IV.q = ''; IV.cat = ''; } RENDER.inventaris(); },
+  'iv-card': el => openStockCard(prodById(el.dataset.id), Math.min(365, daysBetween(IV.from, today()) + 1)),
+  'iv-cost': el => openCostEdit(prodById(el.dataset.id)),
+  'iv-xl': () => ivExcel(),
+  'iv-hxl': () => ivHistExcel()
+});
+Object.assign(I18N.id, {
+  'nav.inventaris': 'Laporan inventaris', 'navs.inventaris': 'Inventaris', 'iv.title': 'Laporan stok barang', 'iv.choose': 'Pilih kolom Excel', 'iv.xl': 'Ekspor Excel',
+  'iv.tab_stok': 'Laporan stok', 'iv.tab_modal': 'Harga modal (HPP)', 'iv.tab_riwayat': 'Riwayat harga modal',
+  'iv.k_value': 'Total nilai persediaan', 'iv.k_items': 'Barang', 'iv.k_items_s': '{a} ada stok · {b} habis', 'iv.k_nocost': 'Belum ada harga modal', 'iv.k_nocost_s': 'nilainya belum terhitung', 'iv.k_minus': 'Stok di bawah 0', 'iv.k_minus_s': 'perlu dihitung ulang',
+  'iv.as_of': 'per {d}', 'iv.device': 'data di perangkat ini', 'iv.made': 'Dibuat {d}', 'iv.period': 'Periode', 'iv.which': 'Barang yang ditampilkan',
+  'iv.w_all': 'Semua barang', 'iv.w_ada': 'Yang ada stoknya', 'iv.w_gerak': 'Yang bergerak di periode ini', 'iv.w_habis': 'Stok habis', 'iv.w_minus': 'Stok di bawah 0', 'iv.w_nocost': 'Belum ada harga modal',
+  'iv.sum': '{n} barang · {p} · Outlet {o}', 'iv.past': 'stok akhir periode × harga modal sekarang', 'iv.err': 'Laporan tidak bisa dibaca: {e}',
+  'iv.c_outlet': 'Outlet', 'iv.c_open': 'Stok awal', 'iv.c_in': 'Masuk', 'iv.c_sold': 'Terjual', 'iv.c_other': 'Lainnya ±', 'iv.c_close': 'Stok akhir', 'iv.c_unit': 'Satuan', 'iv.c_cost': 'Harga modal', 'iv.c_value': 'Nilai',
+  'iv.x_cost': 'Harga modal (HPP)', 'iv.x_value': 'Nilai persediaan', 'iv.x_old': 'Harga modal lama', 'iv.x_new': 'Harga modal baru', 'iv.x_note': 'Catatan', 'iv.x_who': 'Oleh',
+  'iv.o_kemas': 'kemas ulang', 'iv.o_adj': 'opname / koreksi', 'iv.o_retur': 'retur', 'iv.total': 'Total ({n} barang)', 'iv.more': 'Tampil {a} dari {n} barang — file Excel berisi semuanya.',
+  'iv.hint': 'Stok awal + masuk − terjual ± lainnya = stok akhir. Lainnya = kemas ulang, opname / koreksi, retur. Stok di bawah 0 dihitung bernilai 0. Ketuk barang untuk kartu stoknya.',
+  'iv.bycat': 'Nilai persediaan per kategori', 'iv.off': '{n} barang nonaktif masih punya stok ({v}) — tidak dihitung di atas.',
+  'iv.edit': 'Ubah', 'iv.e_title': 'Ubah harga modal', 'iv.e_now': 'Harga modal sekarang', 'iv.e_new': 'Harga modal baru', 'iv.e_last': 'Pakai harga masuk terakhir: {v} ({d})', 'iv.e_reason_ph': 'mis. salah ketik, harga nota baru',
+  'iv.e_worth': 'Nilai barang ini', 'iv.e_over': 'Di atas harga jual eceran ({v}).', 'iv.e_owner': 'Langsung berlaku. Harga lama tersimpan di riwayat.', 'iv.e_ask': 'Dikirim ke pemilik untuk disetujui; total nilai berubah setelah disetujui. Harga lama tersimpan di riwayat.',
+  'iv.e_send': 'Kirim ke pemilik', 'iv.e_need': 'Isi harga modal baru.', 'iv.e_done': 'Harga modal diubah. Total nilai persediaan sekarang {v}', 'iv.e_sent': 'Menunggu persetujuan pemilik', 'iv.e_hist': 'Riwayat harga modal barang ini',
+  'iv.h_none_one': 'Belum ada perubahan yang tercatat.', 'iv.h_none': 'Tidak ada perubahan harga modal di periode ini.', 'iv.h_change': 'Harga lama → baru', 'iv.h_why': 'Sebab',
+  'iv.h_hint': 'Setiap perubahan harga modal tercatat dengan tanggal, sebab dan namanya. Yang otomatis (barang masuk, kemas ulang, impor) tercatat mulai versi 3.12.0; yang diubah manual sebelumnya ikut tampil.',
+  'iv.s_ubah': 'Diubah manual', 'iv.s_masuk': 'Barang masuk (rata-rata)', 'iv.s_kemas': 'Kemas ulang', 'iv.s_impor': 'Impor CSV', 'iv.s_koreksi': 'Koreksi nota'
+});
+Object.assign(I18N.ar, {
+  'nav.inventaris': 'تقرير المخزون', 'navs.inventaris': 'التقرير', 'iv.title': 'تقرير مخزون البضاعة', 'iv.choose': 'اختيار أعمدة Excel', 'iv.xl': 'تصدير Excel',
+  'iv.tab_stok': 'تقرير المخزون', 'iv.tab_modal': 'سعر التكلفة', 'iv.tab_riwayat': 'سجل سعر التكلفة',
+  'iv.k_value': 'إجمالي قيمة المخزون', 'iv.k_items': 'الأصناف', 'iv.k_items_s': '{a} متوفر · {b} نفد', 'iv.k_nocost': 'بلا سعر تكلفة', 'iv.k_nocost_s': 'قيمتها غير محسوبة بعد', 'iv.k_minus': 'مخزون أقل من صفر', 'iv.k_minus_s': 'يحتاج إلى إعادة عدّ',
+  'iv.as_of': 'حتى {d}', 'iv.device': 'بيانات هذا الجهاز', 'iv.made': 'أُنشئ {d}', 'iv.period': 'الفترة', 'iv.which': 'البضاعة المعروضة',
+  'iv.w_all': 'كل البضاعة', 'iv.w_ada': 'المتوفر في المخزون', 'iv.w_gerak': 'ما تحرك في هذه الفترة', 'iv.w_habis': 'نفد مخزونه', 'iv.w_minus': 'مخزون أقل من صفر', 'iv.w_nocost': 'بلا سعر تكلفة',
+  'iv.sum': '{n} صنف · {p} · الفرع {o}', 'iv.past': 'مخزون آخر الفترة × سعر التكلفة الحالي', 'iv.err': 'تعذرت قراءة التقرير: {e}',
+  'iv.c_outlet': 'الفرع', 'iv.c_open': 'مخزون البداية', 'iv.c_in': 'الوارد', 'iv.c_sold': 'المباع', 'iv.c_other': 'أخرى ±', 'iv.c_close': 'المخزون النهائي', 'iv.c_unit': 'الوحدة', 'iv.c_cost': 'سعر التكلفة', 'iv.c_value': 'القيمة',
+  'iv.x_cost': 'سعر التكلفة', 'iv.x_value': 'قيمة المخزون', 'iv.x_old': 'سعر التكلفة القديم', 'iv.x_new': 'سعر التكلفة الجديد', 'iv.x_note': 'ملاحظة', 'iv.x_who': 'بواسطة',
+  'iv.o_kemas': 'إعادة تعبئة', 'iv.o_adj': 'جرد / تصحيح', 'iv.o_retur': 'مرتجع', 'iv.total': 'الإجمالي ({n} صنف)', 'iv.more': 'يظهر {a} من {n} صنف — ملف Excel يحتوي عليها كلها.',
+  'iv.hint': 'مخزون البداية + الوارد − المباع ± أخرى = المخزون النهائي. أخرى = إعادة التعبئة والجرد والتصحيح والمرتجع. المخزون الأقل من صفر قيمته صفر. اضغط على الصنف لرؤية بطاقة مخزونه.',
+  'iv.bycat': 'قيمة المخزون حسب الفئة', 'iv.off': '{n} صنف موقوف ما زال له مخزون ({v}) — غير محسوب أعلاه.',
+  'iv.edit': 'تعديل', 'iv.e_title': 'تعديل سعر التكلفة', 'iv.e_now': 'سعر التكلفة الحالي', 'iv.e_new': 'سعر التكلفة الجديد', 'iv.e_last': 'استخدم آخر سعر وارد: {v} ({d})', 'iv.e_reason_ph': 'مثال: خطأ في الكتابة، سعر فاتورة جديد',
+  'iv.e_worth': 'قيمة هذا الصنف', 'iv.e_over': 'أعلى من سعر البيع بالمفرد ({v}).', 'iv.e_owner': 'يُطبَّق فورًا. السعر القديم محفوظ في السجل.', 'iv.e_ask': 'يُرسل إلى المالك للموافقة، وتتغير القيمة الإجمالية بعد موافقته. السعر القديم محفوظ في السجل.',
+  'iv.e_send': 'إرسال إلى المالك', 'iv.e_need': 'اكتب سعر التكلفة الجديد.', 'iv.e_done': 'تم تعديل سعر التكلفة. إجمالي قيمة المخزون الآن {v}', 'iv.e_sent': 'بانتظار موافقة المالك', 'iv.e_hist': 'سجل سعر تكلفة هذا الصنف',
+  'iv.h_none_one': 'لا يوجد تغيير مسجل بعد.', 'iv.h_none': 'لا يوجد تغيير في سعر التكلفة في هذه الفترة.', 'iv.h_change': 'السعر القديم ← الجديد', 'iv.h_why': 'السبب',
+  'iv.h_hint': 'كل تغيير في سعر التكلفة مسجل بتاريخه وسببه واسم من غيّره. التغييرات التلقائية (الوارد، إعادة التعبئة، الاستيراد) تُسجَّل ابتداءً من الإصدار 3.12.0، والتعديلات اليدوية السابقة تظهر أيضًا.',
+  'iv.s_ubah': 'تعديل يدوي', 'iv.s_masuk': 'بضاعة واردة (متوسط)', 'iv.s_kemas': 'إعادة تعبئة', 'iv.s_impor': 'استيراد CSV', 'iv.s_koreksi': 'تصحيح فاتورة'
 });
 
 /* ========== Boot ========== */

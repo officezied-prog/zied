@@ -5,45 +5,50 @@
      const blob = await KXlsx.make([{ name, rtl, cols: [{ head, kind, width }], rows: [[…], …] }, …])
        kind: 'text' (barcode, name — never read as a number or a formula) · 'money' (1.000) · 'qty' (as it is: 2,5) · 'pct' (12,3)
        a cell that is null / undefined / '' / not a finite number (in a number column) stays empty
+       v86, optional: top: [[text or { v, kind }, …], …] = lines above the headings (the first one is the title), total: […] = a bold last
+       line, outside the filter (a cell per column, as in rows; a text may stand in any column)
      KXlsx.save(name, blob) downloads it. */
 (function () {
   'use strict';
   const enc = new TextEncoder();
   const NS = 'http://schemas.openxmlformats.org/', HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
-  const STYLE = { text: 2, money: 3, qty: 4, pct: 5 }; // indexes into cellXfs below (1 = the bold heading)
+  const STYLE = { text: 2, money: 3, qty: 4, pct: 5 }, BOLD = { text: 6, money: 7, qty: 8, pct: 9 }, TITLE = 10; // indexes into cellXfs below (1 = the bold heading)
   // XML 1.0 allows no control characters: one pasted into a product name would make Excel call the whole file damaged
   const xml = s => String(s == null ? '' : s).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
     .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '$1')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   function colName(i) { let s = ''; for (i += 1; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + (i - 1) % 26) + s; return s; }
   const textCell = (ref, v, st) => `<c r="${ref}" s="${st}" t="inlineStr"><is><t xml:space="preserve">${xml(String(v).slice(0, 32000))}</t></is></c>`;
-  function cell(ref, v, kind) {
+  function cell(ref, v, kind, S = STYLE) {
     if (v === null || v === undefined || v === '') return '';
-    if (kind === 'text' || !STYLE[kind]) return textCell(ref, v, STYLE.text);
+    if (kind === 'text' || !S[kind]) return textCell(ref, v, S.text);
     const n = Number(v);
-    return isFinite(n) ? `<c r="${ref}" s="${STYLE[kind]}"><v>${n}</v></c>` : '';
+    return isFinite(n) ? `<c r="${ref}" s="${S[kind]}"><v>${n}</v></c>` : '';
   }
+  const headRow = sh => sh.top && sh.top.length ? sh.top.length + 2 : 1; // the headings' row: under the title lines and an empty one
   function sheetXml(sh) {
-    const last = colName(sh.cols.length - 1), n = sh.rows.length + 1, texts = sh.cols.map((c, i) => c.kind === 'text' && n > 1 ? `${colName(i)}2:${colName(i)}${n}` : '').filter(Boolean);
-    return HEAD + `<worksheet xmlns="${NS}spreadsheetml/2006/main"><dimension ref="A1:${last}${n}"/>`
-      + `<sheetViews><sheetView workbookViewId="0"${sh.rtl ? ' rightToLeft="1"' : ''}><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+    const last = colName(sh.cols.length - 1), h = headRow(sh), n = sh.rows.length + h, end = n + (sh.total ? 1 : 0), texts = sh.cols.map((c, i) => c.kind === 'text' && n > h ? `${colName(i)}${h + 1}:${colName(i)}${n}` : '').filter(Boolean);
+    const top = (sh.top || []).map((r, y) => `<row r="${y + 1}">${r.map((c, i) => c && typeof c === 'object' ? cell(colName(i) + (y + 1), c.v, c.kind, BOLD) : c === null || c === undefined || c === '' ? '' : textCell(colName(i) + (y + 1), c, y ? STYLE.text : TITLE)).join('')}</row>`).join('');
+    return HEAD + `<worksheet xmlns="${NS}spreadsheetml/2006/main"><dimension ref="A1:${last}${end}"/>`
+      + `<sheetViews><sheetView workbookViewId="0"${sh.rtl ? ' rightToLeft="1"' : ''}><pane ySplit="${h}" topLeftCell="A${h + 1}" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
       + `<cols>${sh.cols.map((c, i) => `<col min="${i + 1}" max="${i + 1}" width="${Number(c.width) || 14}" customWidth="1"/>`).join('')}</cols>`
-      + `<sheetData><row r="1">${sh.cols.map((c, i) => textCell(colName(i) + '1', c.head, 1)).join('')}</row>`
-      + sh.rows.map((r, y) => `<row r="${y + 2}">${sh.cols.map((c, i) => cell(colName(i) + (y + 2), r[i], c.kind)).join('')}</row>`).join('')
-      + `</sheetData>${sh.filter ? `<autoFilter ref="A1:${last}${n}"/>` : ''}`
+      + `<sheetData>${top}<row r="${h}">${sh.cols.map((c, i) => textCell(colName(i) + h, c.head, 1)).join('')}</row>`
+      + sh.rows.map((r, y) => `<row r="${y + h + 1}">${sh.cols.map((c, i) => cell(colName(i) + (y + h + 1), r[i], c.kind)).join('')}</row>`).join('')
+      + (sh.total ? `<row r="${end}">${sh.cols.map((c, i) => cell(colName(i) + end, sh.total[i], typeof sh.total[i] === 'string' ? 'text' : c.kind, BOLD)).join('')}</row>` : '')
+      + `</sheetData>${sh.filter ? `<autoFilter ref="A${h}:${last}${n}"/>` : ''}`
       + (texts.length ? `<ignoredErrors><ignoredError sqref="${texts.join(' ')}" numberStoredAsText="1"/></ignoredErrors>` : '') + '</worksheet>';
   }
   /** Excel's own rules for a sheet name: at most 31 characters, none of []:*?/\ and no quote at its ends. */
   const sheetName = (s, i) => String(s || '').replace(/[[\]:*?/\\]/g, ' ').replace(/^'+|'+$/g, '').trim().slice(0, 31) || 'Sheet' + (i + 1);
   function parts(sheets) {
     const names = sheets.map((s, i) => sheetName(s.name, i)), rel = NS + 'officeDocument/2006/relationships';
-    const filters = sheets.map((s, i) => s.filter ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xml(names[i].replace(/'/g, "''"))}'!$A$1:$${colName(s.cols.length - 1)}$${s.rows.length + 1}</definedName>` : '').join('');
+    const filters = sheets.map((s, i) => s.filter ? `<definedName name="_xlnm._FilterDatabase" localSheetId="${i}" hidden="1">'${xml(names[i].replace(/'/g, "''"))}'!$A$${headRow(s)}:$${colName(s.cols.length - 1)}$${s.rows.length + headRow(s)}</definedName>` : '').join('');
     const f = [
       ['[Content_Types].xml', `<Types xmlns="${NS}package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
       ['_rels/.rels', `<Relationships xmlns="${NS}package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
       ['xl/workbook.xml', `<workbook xmlns="${NS}spreadsheetml/2006/main" xmlns:r="${rel}"><sheets>${names.map((n, i) => `<sheet name="${xml(n)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets>${filters ? `<definedNames>${filters}</definedNames>` : ''}</workbook>`],
       ['xl/_rels/workbook.xml.rels', `<Relationships xmlns="${NS}package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="${rel}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="${rel}/styles" Target="styles.xml"/></Relationships>`],
-      ['xl/styles.xml', `<styleSheet xmlns="${NS}spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDF1E6"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="49" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`]
+      ['xl/styles.xml', `<styleSheet xmlns="${NS}spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.0"/></numFmts><fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="15"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFDDF1E6"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="11"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="49" fontId="1" fillId="2" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/><xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>${[49, 3, 0, 164].map(f => `<xf numFmtId="${f}" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>`).join('')}<xf numFmtId="49" fontId="2" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`]
     ].map(([n, x]) => [n, HEAD + x]);
     sheets.forEach((s, i) => f.push([`xl/worksheets/sheet${i + 1}.xml`, sheetXml(s)]));
     return f.map(([name, text]) => ({ name, data: enc.encode(text) }));

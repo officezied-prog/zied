@@ -33,7 +33,7 @@ var __codeHit = scanCodeAttempt(data);
     else if (v && typeof v === 'object') cleanInput(v, depth + 1);
   });
 })(data, 0);
-const ops = { sales: [], sale_items: [], payments: [], purchases: [], products: [], customers: [], users: [], settings: [], approvals: [], expenses: [], shifts: [], devices: [], repacks: [], activity: [], bank_lines: [], returns: [], tamper_shots: [], guard: [] };
+const ops = { sales: [], sale_items: [], payments: [], purchases: [], products: [], customers: [], users: [], settings: [], approvals: [], expenses: [], shifts: [], devices: [], repacks: [], activity: [], bank_lines: [], returns: [], tamper_shots: [], cost_log: [], guard: [] };
 // v38: ops.guard = race guards the Worker runs around the writes (worker/src/core.js): 'decide' claims a pending approval
 // (only one of two simultaneous decisions writes), 'repack_lock' keeps one pending repack request per bulk product.
 
@@ -57,7 +57,25 @@ function normShop() {
     r.shop_stock = Math.round(sh * 1000) / 1000;
   });
 }
-function done(resp) { normShop(); return [{ json: { response: resp, ops: ops, action: req.action } }]; }
+// v86 (owner 2026-12-30: «the system should also keep a record of previous cost prices and any changes made, including the date of the
+// update»): every change of a product's cost, whatever caused it (typed by hand, goods-in's average, a repack, an import, a corrected
+// note), is written to pos_cost_log beside the product itself — here, where every product write passes, so none can be forgotten.
+// costWhy (optional, set by a handler): { source, ref, note }.
+var costWhy = null;
+const COST_SOURCE = { save_product: 'ubah', change_price: 'ubah', save_purchase: 'masuk', import_products: 'impor', request_repack: 'kemas', repack: 'kemas', repack_start: 'kemas', repack_finish: 'kemas' };
+function logCosts() {
+  const now = {};
+  ops.products.forEach(function (r) { if (r._id !== -1 && r.cost_price !== undefined) now[String(r._id)] = r; });
+  if (!Object.keys(now).length) return;
+  const w = costWhy || {};
+  products.forEach(function (p) { // `products` = as they were read
+    const r = now[String(p.id)];
+    if (!r || money(r.cost_price) === money(p.cost_price)) return;
+    ops.cost_log.push(forWrite({ at: new Date().toISOString(), log_date: jkDate(), product_id: p.id, name: str(r.name || p.name), from_cost: money(p.cost_price), to_cost: money(r.cost_price),
+      stock: num(r.stock), source: w.source || COST_SOURCE[req.action] || 'koreksi', ref: str(w.ref).slice(0, 60), note: str(w.note).slice(0, 200), user: me.name, role: role }, -1));
+  });
+}
+function done(resp) { normShop(); logCosts(); return [{ json: { response: resp, ops: ops, action: req.action } }]; }
 function fail(code, msg) { Object.keys(ops).forEach(function (k) { ops[k] = []; }); return done({ ok: false, error: code, message: msg || code }); }
 function num(v) { const x = Number(v); return isFinite(x) ? x : 0; }
 function money(v) { return Math.round(num(v)); }
@@ -149,7 +167,7 @@ const role = me.role === 'owner' ? 'owner' : (me.role === 'manager' ? 'manager' 
 // by canDecide — and may register a member (save_customer); the cashier may no longer create members.
 // v63 (owner 2026-10-20: «المدير و المحاسب»): and confirm the packs a repack really made (repack_finish), like the manager.
 // v65 (owner 2026-10-20: «المدير و المحاسب يصادق عليها»): and confirm a goods-in note with how it was paid (confirm_purchase).
-const AKUNTAN_READ = ['confirm_purchase', 'repack_finish', 'login', 'bootstrap', 'device_ping', 'change_pin', 'report_tamper', 'get_sales', 'list_purchases', 'get_sale', 'list_returns', 'daily_report', 'party_ledger', 'bank_recon', 'check_approval', 'list_corrections', 'list_approvals', 'decide_approval', 'save_customer', 'save_product', 'list_invoice_changes', 'cancel_repack', 'save_supplier', 'set_transfer_bank', 'finance_position', 'audit_mark', 'report_error']; // v81: + an app fault report; v67: + the Keuangan screen (read only); v79: + the Audit harian he sent
+const AKUNTAN_READ = ['confirm_purchase', 'repack_finish', 'login', 'bootstrap', 'device_ping', 'change_pin', 'report_tamper', 'get_sales', 'list_purchases', 'get_sale', 'list_returns', 'daily_report', 'party_ledger', 'bank_recon', 'check_approval', 'list_corrections', 'list_approvals', 'decide_approval', 'save_customer', 'save_product', 'list_invoice_changes', 'cancel_repack', 'save_supplier', 'set_transfer_bank', 'finance_position', 'audit_mark', 'report_error', 'stock_report', 'cost_history', 'change_price']; // v86: + the inventory report, the cost history, and ASKING for a cost change (the owner approves it); v81: + an app fault report; v67: + the Keuangan screen (read only); v79: + the Audit harian he sent
 if (role === 'akuntan' && AKUNTAN_READ.indexOf(req.action) < 0) return fail('FORBIDDEN', 'Akun akuntan hanya untuk melihat laporan');
 // v36: report_tamper too — the field app reports a code attempt here (it was refused before, so the rep's account was never locked).
 // v71 security: no POS bootstrap for a rep either (it carried every customer's phone, address and debt; the field app has its own).
@@ -388,7 +406,7 @@ function doVoid(sale, reason, byName) {
       debt_balance: Math.max(0, money(c.debt_balance) - money(sale.debt_amount)), visits: Math.max(0, Math.round(num(c.visits)) - 1)
     }), c.id));
   }
-  const voided = Object.assign({}, sale, { status: 'void', notes: (str(sale.notes) + ' [VOID oleh ' + byName + ': ' + str(reason) + ']').trim() });
+  const voided = Object.assign({}, sale, { status: 'void', voided_at: new Date().toISOString(), notes: (str(sale.notes) + ' [VOID oleh ' + byName + ': ' + str(reason) + ']').trim() });
   // v78 (manager 2026-11-06, Audit harian 03/11: a cash sale re-entered as a transfer left the drawer "short" by Rp 2.600.000): a
   // cancelled sale leaves its cashier's drawer too — its cash no longer counts in "seharusnya", nor its other parts in the drawer's
   // totals. The drawer may be closed already (then its expected cash and its difference are corrected as well), so the Worker does
@@ -949,6 +967,7 @@ function purchaseFixChanges(no, lines) {
   return { found: Object.keys(cur).length > 0, changes: changes };
 }
 function applyPurchaseFix(no, changes, reason, byName) {
+  costWhy = { source: 'koreksi', ref: no, note: reason }; // v86
   const out = [];
   changes.forEach(function (ch) {
     const p = productById[String(ch.product_id)];
@@ -1414,6 +1433,7 @@ function repackText(pl) { return str(pl.from_name) + ' ' + fmtN(pl.from_qty) + '
 /** Moves the stock bulk → packs and records it (pos_repacks + two KEMAS ULANG goods rows + the activity line). */
 function applyRepack(P, o) {
   const from = P.from, to = P.to, toQty = P.toQty, fromQty = P.fromQty;
+  costWhy = { source: 'kemas', note: 'dari ' + str(from.name) }; // v86
   const matCost = Math.round(repackCostPer(to) * toQty); // v48: the pack's materials (sticker, lid …) × packs made
   const packCost = Math.max(0, money(o.packaging_cost)) + matCost;
   const unitCost = Math.round((fromQty * money(from.cost_price) + packCost) / toQty);
@@ -1870,6 +1890,8 @@ switch (req.action) {
       if (to !== money(p[f])) changes[f] = { from: money(p[f]), to: to };
     }
     if (!Object.keys(changes).length) return fail('INVALID', 'Tidak ada perubahan harga');
+    // v86: the accountant asks for a cost correction only (Inventaris → Harga modal), and only while the owner lets her see costs
+    if (role === 'akuntan' && (!costOk() || Object.keys(changes).some(function (f) { return f !== 'cost_price'; }))) return fail('FORBIDDEN', 'Akuntan hanya bisa mengusulkan koreksi harga modal');
     // v29 (owner 2026-10-10): a cashier's price-change request goes to the manager AND accountant (mgr_akuntan);
     // a cost-price change still needs the owner. The owner is notified of every price change. The manager still
     // applies a non-cost change directly (she is an approver).
@@ -1880,6 +1902,7 @@ switch (req.action) {
     const allowed = role === 'owner' || (role === 'manager' && !costChange);
     if (allowed) {
       const np = applyPrices(p, changes);
+      costWhy = { note: data.reason };
       const now = new Date().toISOString();
       ops.approvals.push(forWrite(newApproval({ summary: summary, note: str(data.reason), kind: 'price', ref: String(p.id), payload: payload,
         approver_role: costChange ? 'owner' : 'manager', status: 'auto', decided_by: me.name, decided_at: now }), -1));
@@ -2232,6 +2255,7 @@ switch (req.action) {
       : 'Kemas ulang selesai, dikonfirmasi ' + by + ' (' + str(r.repack_id) + ', ' + start + '): ' + repackText(nr) + ' — rencana ' + fmtN(r.planned_qty) + ', jadi ' + fmtN(made) +
         (rem > 0 ? '; sisa curah ' + fmtN(rem) + ' ' + str(r.from_unit) + ' kembali ke stok' : '') + (made < num(r.planned_qty) ? ' — KURANG ' + fmtN(Math.round((num(r.planned_qty) - made) * 1000) / 1000) + ' dari rencana' : '') + materialsText(mats);
     const matShort = mats.some(function (u) { return u.short; });
+    costWhy = { ref: str(r.repack_id), note: 'dari ' + str(r.from_name) }; // v86
     logAct('kemas_ulang', txt, str(r.repack_id), 0, cancel || yieldPct < 95 || made < num(r.planned_qty) || matShort ? 'warn' : 'info');
     // v63: the owner is told what one pack cost (bulk + materials + labour and other costs); the others get the same news without it
     const costTxt = cancel || !(made > 0) ? '' : ' — biaya per ' + (str(r.to_unit) || 'pcs') + ': ' + rpTxt(unitCost) + ' (curah ' + rpTxt(Math.round(used * bulkCost / made)) + ', bahan ' + rpTxt(Math.round(matCost / made)) + (other > 0 ? ', upah & lain ' + rpTxt(Math.round(other / made)) : '') + ')';
@@ -2762,6 +2786,7 @@ switch (req.action) {
       const changes = {};
       Object.keys(pl.changes || {}).forEach(function (f) { if (PRICE_FIELDS.indexOf(f) >= 0) changes[f] = { from: money(p[f]), to: money(pl.changes[f].to) }; });
       out.product = productOut(applyPrices(p, changes));
+      costWhy = { source: 'ubah', ref: a.request_id, note: 'diminta ' + str(a.cashier) + (str(pl.reason) ? ': ' + str(pl.reason) : '') }; // v86
       finalStatus = 'used';
     }
     if (a.kind === 'kesepakatan') {
@@ -3108,6 +3133,10 @@ switch (req.action) {
       });
       if (r.stock !== undefined && r.stock !== null && r.stock !== '') {
         base.stock = num(r.stock);
+        // v86: an imported quantity is a movement like any correction (the stock card and the inventory report add up) —
+        // without a value: an import loads numbers, it is no gain or loss in the period's profit
+        const dq = ex ? Math.round((base.stock - num(ex.stock)) * 1000) / 1000 : 0;
+        if (dq) ops.purchases.push(forWrite({ purchase_date: jkDate(), supplier: 'PENYESUAIAN STOK', product_id: ex.id, name: str(base.name), qty: dq, cost_price: 0, total: 0, note: 'Impor produk (CSV)', user: me.name }, -1));
         // v39 (first set-up: products imported first, quantities later): a product with nothing in the warehouse keeps
         // all of its stock on the shelf, so the imported quantity can be sold at once. One with warehouse stock keeps
         // its shelf as it was (capped at the new total by normShop).
@@ -3264,7 +3293,7 @@ switch (req.action) {
     const np = Object.assign({}, p, { stock: newStock });
     ops.products.push(forWrite(np, p.id));
     ops.purchases.push(forWrite({
-      purchase_date: isDate(data.date) ? data.date : new Date().toISOString().slice(0, 10), supplier: 'PENYESUAIAN STOK',
+      purchase_date: isDate(data.date) ? data.date : jkDate(), supplier: 'PENYESUAIAN STOK',
       product_id: p.id, name: str(p.name), qty: diff, cost_price: money(p.cost_price), total: 0,
       note: str(data.reason), user: me.name
     }, -1));
@@ -4015,6 +4044,7 @@ switch (req.action) {
       if (costOk()) o.cost_price = p.cost_price;
       stockOut.push(o);
     });
+    costWhy = { ref: purchaseNo, note: str(data.supplier) }; // v86
     const sumTotal = ops.purchases.reduce(function (a1, r) { return a1 + money(r.total); }, 0);
     logAct('masuk', 'Barang masuk ' + purchaseNo + (str(data.supplier) ? ' dari ' + str(data.supplier) : '') + ': ' + items.length + ' baris, Rp ' + sumTotal + ' — nota: ' + match.status + (matchNotes ? ' (' + matchNotes + ')' : '') + (carrier.type ? ' — dibawa ' + ({ umum: 'kendaraan umum', teman: 'teman', pemasok: 'sopir pemasok', karyawan: 'karyawan' })[carrier.type] + (carrier.name ? ' ' + carrier.name : '') + (carrier.vehicle ? ' ' + carrier.vehicle : '') : ''), purchaseNo, sumTotal, match.status === 'cocok' ? 'info' : 'warn');
     const outResp = { ok: true, stock: stockOut, purchase_no: purchaseNo, match: match };
@@ -4157,6 +4187,42 @@ switch (req.action) {
   //  - the period's profit & loss lines get_sales does not carry: customer returns (money back, goods back on the shelf at today's
   //    cost) and undercharges collected (as profit_loss).
   // Owner and accountant; the manager when the owner lets her see costs (akuntan_sees_cost).
+  case 'stock_report': {
+    // v86 (owner 2026-12-30: «a complete Inventory Management and Reporting System, similar to the inventory report shown in the attached
+    // Majoo screenshot»): per product the opening stock, goods in, sold, the other movements (counts and corrections, repacks,
+    // returns) and the balance of a period — summed in SQL (worker/src/db.js stockSpecs), put together by KStock. The costs ride
+    // along only for whoever sees costs. Read only.
+    if (!canAudit) return fail('FORBIDDEN', 'Hanya pemilik, manajer atau akuntan');
+    const T = jkDate(), sf = str(data.from), st = str(data.to);
+    if (!isDate(sf) || !isDate(st) || sf > st) return fail('INVALID', 'Rentang tanggal tidak valid');
+    if (st > T) return fail('INVALID', 'Tanggal akhir tidak boleh setelah hari ini');
+    const wibDay = function (v) { const s1 = str(v); if (s1.length <= 10) return s1; const t1 = Date.parse(s1); return isFinite(t1) ? new Date(t1 + 7 * 3600000).toISOString().slice(0, 10) : s1.slice(0, 10); };
+    const back = [];
+    rows('Get Stk Returns').forEach(function (x) {
+      let ls = []; try { ls = typeof x.lines === 'string' ? JSON.parse(x.lines || '[]') : (x.lines || []); } catch (e) { ls = []; }
+      (Array.isArray(ls) ? ls : []).forEach(function (l) { if (l && l.condition !== 'rusak') back.push({ product_id: l.product_id, aft: str(x.return_date) > st ? 1 : 0, q: num(l.qty) }); });
+    });
+    const M = KStock.compute(products, { pur: rows('Get Stk Purchases'), items: rows('Get Stk Items'), rets: back,
+      voids: rows('Get Stk Voids').map(function (x) { return { product_id: x.product_id, q: num(x.q), sd: str(x.sd), vd: wibDay(x.vat) }; }) }, sf, st);
+    const see = costOk();
+    return done({ ok: true, from: sf, to: st, at: new Date().toISOString(), see_cost: see, rows: products.map(function (p) {
+      const o = Object.assign({ id: p.id }, M[String(p.id)]);
+      ['adj', 'kemas', 'retur'].forEach(function (k) { if (!o[k]) delete o[k]; });
+      if (see) o.cost = money(p.cost_price);
+      return o;
+    }) });
+  }
+
+  case 'cost_history': {
+    // v86: the cost changes of one product, or every one between two days (≤ 400), newest first — for whoever sees costs
+    if (!canAudit || !costOk()) return fail('FORBIDDEN', 'Harga modal hanya untuk pemilik dan yang diizinkan pemilik');
+    if (!(num(data.product_id) > 0) && (!isDate(data.from) || !isDate(data.to) || data.from > data.to)) return fail('INVALID', 'Rentang tanggal tidak valid');
+    return done({ ok: true, changes: rows('Get Cost Log').map(function (x) {
+      return { id: x.id, at: str(x.at), date: str(x.log_date), product_id: x.product_id, name: str(x.name), from: money(x.from_cost), to: money(x.to_cost), stock: x.stock === null || x.stock === undefined ? null : num(x.stock),
+        source: str(x.source), ref: str(x.ref), note: str(x.note), user: str(x.user) };
+    }) });
+  }
+
   case 'finance_position': {
     if (!(role === 'owner' || role === 'akuntan' || (role === 'manager' && costOk()))) return fail('FORBIDDEN', 'Hanya pemilik, akuntan, atau manajer yang boleh melihat modal');
     const ff = str(data.from), ft = str(data.to);
@@ -4205,7 +4271,7 @@ switch (req.action) {
       const cat = {};
       stock = { value: 0, items: 0, materials: 0, materials_n: 0 };
       products.filter(function (p) { return p.active !== false; }).forEach(function (p) {
-        const v = Math.max(0, num(p.stock)) * money(p.cost_price), k = str(p.category) || '—';
+        const v = Math.round(Math.max(0, num(p.stock)) * money(p.cost_price)), k = str(p.category) || '—'; // v86: rounded per product, as Laporan inventaris and Excel show it
         stock.value += v; stock.items++; cat[k] = (cat[k] || 0) + v;
         if (isMaterial(p)) { stock.materials += v; stock.materials_n++; }
       });

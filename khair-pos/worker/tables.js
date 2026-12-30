@@ -55,6 +55,7 @@ export const TABLES = {
     drawer_undone: 'boolean', // v78: a cancelled sale already taken out of its drawer's totals (src/core.js)
     // v81 (staff 2026-12-08: «no notes feature for additional costs, such as ongkir»): an extra cost added to the bill and its note
     extra_fee: 'number', extra_fee_note: 'string',
+    voided_at: 'string', // v86: when a sale was cancelled (its goods came back that day: the inventory report, the stock card)
   },
   pos_sale_items: {
     invoice_no: 'string', sale_date: 'string', product_id: 'number', sku: 'string',
@@ -129,6 +130,12 @@ export const TABLES = {
     act_id: 'string', at: 'string', act_date: 'string', user: 'string', role: 'string',
     kind: 'string', summary: 'string', ref: 'string', amount: 'number', level: 'string',
     detail: 'string', // v37: JSON of an invoice change (kind 'ubah_faktur')
+  },
+  // v86 (owner 2026-12-30: «keep a record of previous cost prices and any changes made, including the date»): one row each time a
+  // product's cost price changes, whatever changed it (source: ubah / masuk / kemas / impor / koreksi — backend/process.js logCosts)
+  pos_cost_log: {
+    at: 'string', log_date: 'string', product_id: 'number', name: 'string', from_cost: 'number', to_cost: 'number', stock: 'number',
+    source: 'string', ref: 'string', note: 'string', user: 'string', role: 'string',
   },
   pos_bank_lines: {
     line_id: 'string', account_id: 'string', period: 'string', seq: 'number',
@@ -319,7 +326,7 @@ export const OPS_TABLE = {
   users: 'pos_users', settings: 'pos_settings', approvals: 'pos_approvals',
   expenses: 'pos_expenses', shifts: 'pos_shifts', devices: 'pos_devices',
   repacks: 'pos_repacks', activity: 'pos_activity', bank_lines: 'pos_bank_lines',
-  returns: 'pos_returns', tamper_shots: 'pos_tamper_shots',
+  returns: 'pos_returns', tamper_shots: 'pos_tamper_shots', cost_log: 'pos_cost_log',
 };
 
 // Field (sales-lapangan) workflow ops key → table. `product_flags` is a partial UPDATE of

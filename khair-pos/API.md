@@ -903,4 +903,27 @@ Worker (activity line by "Sistem", kind `kas`).
 No new action: the owner app builds the file on the device (`shared/xlsx.js`, `KXlsx.make` → a real `.xlsx`) from `bootstrap` (asked
 again just before the file is made, so the quantities are the server's) and, when "Jumlah terjual" is ticked, one `get_sales` of the
 chosen period (≤ 365 days). What an account may see is decided by those two answers as before: no `cost_price` for a role the owner's cost
-setting excludes, no profit for anybody but the owner.
+setting excludes, no profit for anybody but the owner. v86: the group "Pergerakan stok" (opening, in, sold, other, balance) comes from
+`stock_report` below.
+
+## Laporan inventaris (v86, 2026-12-30)
+
+Owner, manager, accountant (a cashier: `FORBIDDEN`). Read only, counted as reports by the quota guard.
+
+- `stock_report { from, to }` (Jakarta days, `to` ≤ today) → `{ from, to, at, see_cost, rows: [{ id, stock, open, in, sold, adj?, kemas?,
+  retur?, close, cost? }] }`, one row per product. `close` = the balance at the end of `to`, `stock` = now; always `open + in − sold + adj +
+  kemas + retur = close`. `in` = goods-in and their corrections; `adj` = counts, corrections, imported quantities; `kemas` = repacks; `retur` =
+  good goods a customer brought back, goods sent back to a supplier, and a sale of before the period cancelled in it. A sale cancelled within
+  the period never happened. `cost` only for whoever sees costs (`costOk()`). Movements are summed in SQL from `from` to now; the calculation is
+  `shared/stock-moves.js` (`KStock.compute`), the same file for the Worker and the demo server. A product created with a stock has no
+  movement: that quantity is opening stock.
+- `cost_history { product_id }` (last 200) or `{ from, to }` (last 1,000) → `{ changes: [{ id, at, date, product_id, name, from, to, stock,
+  source, ref, note, user }] }`, newest first; `source`: `ubah` (by hand / approved request), `masuk` (goods-in average), `kemas`, `impor`,
+  `koreksi` (a corrected note). Whoever does not see costs: `FORBIDDEN`.
+- Table `pos_cost_log`: one row per change of `pos_products.cost_price`, written in the same batch as the product (`logCosts` in `done()`,
+  `backend/process.js`), whatever caused it. Filled once with the older changes made by hand (`pos_approvals` kind `price`).
+- `change_price` with only `cost_price` is now allowed to the accountant who sees costs: like the manager's, it waits for the owner's approval;
+  the owner's own change applies at once.
+- `pos_sales.voided_at`: the moment a sale was cancelled (older ones: from their approval / the activity log, else the sale's day).
+- `import_products`: a changed `stock` of an existing product writes a `PENYESUAIAN STOK` row (note "Impor produk (CSV)", cost 0: no gain or
+  loss in the profit).
