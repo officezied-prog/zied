@@ -241,10 +241,32 @@ Excel with a title block — `KXlsx` `top` / `total`), "Harga modal (HPP)" (the 
 effect on the total is shown before saving) and "Riwayat harga modal". Server `stock_report` (SQL sums per product, `shared/stock-moves.js`
 KStock, shared with mock.js; opening = stock now minus every movement since, so it always adds up) and `cost_history`. **Every cost change is
 logged centrally** (`logCosts` in `done()`: table `pos_cost_log`; a handler may set `costWhy`), so a new way of changing a cost is logged by
-itself. Who may change a cost is unchanged: the owner at once; the manager's — and now the accountant's — request goes to the owner. New
+itself. Who may change a cost: see v87. New
 `pos_sales.voided_at`; an import that changes a stock leaves a movement row (cost 0); `stock_adjust` is dated in Jakarta time; the stock card
 shows customer returns. Column chooser (v85): + Outlet and "Pergerakan stok". Tests `worker/test/v86.test.js`, `tests/inventaris.spec.js`
 (`tests/xlsx-read.js` reads the files).
+**v87 — old products take their price; price changes go to the manager, a copy to the owner; a stock below 0 asks the manager (owner
+3.13.0, kasir 1.15.0, server; owner 2026-12-30: «بعض الأصناف لا يمكن إدخال تسعيرتها، وهي أصناف قديمة … الصنف الذي مخزونه أقل من 0 ترسل رسالة إلى
+المدير … وأي تغييرات في الأسعار ترسل إلى المدير ليتم الموافقة، وترسل لي نسخة أنا … المدير يعدل السعر التكلفة، ولكن ترسل إشعار إلي أنا»):** (1) why:
+products imported at the start keep names / barcodes / categories / units / a pack set-up the form's rules refuse, so a new price was
+refused with them; and the cost list stopped at 600 of ~1,900 products without a word. `save_product` (and the form, and mock.js) now
+checks only what CHANGED (`kept()`, `sameSetup`), the lists go on with "Tampilkan … lagi" (`listMax` / `listMoreHTML`), a first price
+needs no reason. (2) `change_price`: the manager's own change applies at once, a cost too; everybody else's request has
+`approver_role 'manager'` (the accountant no longer decides prices); only while the owner hides costs (`akuntan_sees_cost` off) a cost
+still waits for him. `canDecide` for kind `price` = owner, or the manager (with a cost: while she sees costs), older pending ones
+included; `approvalOut` shows her the cost numbers. (3) `tellPrice` / `priceText`: every change, request and decision → a full notice to the
+owner (old → new, stock and its value, who, why; detail `{k:'price',pid,cost}`), first on his Beranda ("… kabar perubahan harga" →
+`openPriceNews`); the manager gets a 'Sistem' notice "Perubahan harga terakhir sudah dikirim ke pemilik" (only the last is sent,
+`noticeCap`: 40 price notices beside 40 others). `noticeOut` hides "harga modal Rp … → …" (`COST_TEXT`) from whoever may not see costs:
+keep that wording. (4) `tellNegative` at bootstrap: products below 0 → one 'Sistem' notice to the manager, again after 7 days (setting
+`neg_told`); "Lihat" opens Laporan inventaris → minus, "Sesuaikan" is on the stock card, "Balas" answers the owner. (5) Khair Kasir
+never holds costs: a request with a cost shows no number and no buttons there (`aprNoCost`), it is decided in the manager's app.
+(6) The fresh data that comes in after a login redraws the screen (`refreshData`): Persetujuan keeps the notes, a pay plan's ticks (a
+payment the owner had dropped came back ticked and would have been authorized), repack quantities and corrected prices (`aprTyped`,
+`AP.kept`, the same person only), and the redraw waits while a finger is down (`tapDone`, ≤ 1.5 s: the tap was lost, a PIN digit on the login screen too). Another person's
+login on the same device forgets the last one's approvals, sales and stock numbers first (`forgetUser`), and an approvals list asked for
+before the last decision is dropped (`AP.n` / `AP.from`, Khair Kasir too: a decided card came back).
+Tests `worker/test/v87.test.js`, `tests/v87.spec.js`, `tests/refresh-keeps.spec.js`, `tests-kasir/credit.spec.js`.
 **History cleaned (2026-10-23; owner chose «ب»: the repo stays public and free):** every branch and the `android` tag were rewritten once
 (git-filter-repo `--sensitive-data-removal`): the owner's full name, the owner's and the manager's personal WhatsApp numbers, the bank
 account, the old notes' store-key hints, the cold stores' agreed rates and a supplier's name are gone from every old version; the owner's

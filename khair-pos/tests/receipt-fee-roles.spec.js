@@ -2,7 +2,7 @@
 // "Ganti orang" (another person takes a role: new name + new temporary PIN hashed with the new name); users grouped by role.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, sha, jktToday, login, getDb, nav, asUser, addBySearch, checkoutSkip, closeModals, typePin, switchUser } = require('./helpers');
+const { SHOTS, sha, jktToday, login, getDb, nav, asUser, addBySearch, checkoutSkip, closeModals, typePin, switchUser, scrollTo } = require('./helpers');
 
 const NF = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 });
 const rp = n => (n < 0 ? '-Rp ' : 'Rp ') + NF.format(Math.abs(Math.round(n)));
@@ -98,7 +98,7 @@ test('users grouped by role (Akuntan: belum ditentukan); "Ganti orang" → new n
   expect(await asUser(page, 'Pemilik', '1234', 'save_user', { name: 'Siti', new_name: 'Dewi', role: 'kasir', pin_hash: sha('demo:dewi:2468') })).toMatchObject({ error: 'INVALID', message: expect.stringContaining('Tutup kas Siti') });
   // phone: grouped list
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('#st-users').scrollIntoViewIfNeeded();
+  await scrollTo(page.locator('#st-users'));
   await page.screenshot({ path: path.join(SHOTS, 'phone-users-by-role.png') });
   await page.setViewportSize({ width: 1366, height: 768 });
   // login: role titles before names; the new manager must make her own PIN

@@ -1,7 +1,7 @@
 // v4: cash drawer shifts (blind count), SHIFT_REQUIRED, dashboard, channel/promo, notifications.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { rp, SHOTS, jktToday, login, getDb, productByName, nav, addBySearch, checkoutSkip, closeModals, asUser, switchUser } = require('./helpers');
+const { rp, SHOTS, jktToday, openApp, login, getDb, editDb, productByName, nav, addBySearch, checkoutSkip, closeModals, asUser, switchUser } = require('./helpers');
 
 const copyDb = async (from, to) => { const raw = await from.evaluate(() => localStorage.getItem('kmock.db')); await to.evaluate(r => localStorage.setItem('kmock.db', r), raw); };
 const ctxOpts = { viewport: { width: 1366, height: 768 }, serviceWorkers: 'block' };
@@ -135,6 +135,7 @@ test('channel and promo code are saved and reported', async ({ page }) => {
 });
 
 test('notification: the manager is told when the owner approves her cost-price request', async ({ page, browser }) => {
+  await openApp(page); await editDb(page, 'db.settings.akuntan_sees_cost = false;'); // v87: only while the owner hides the costs does it wait for him
   await login(page, 'Jihan', '2222');
   await nav(page, 'products');
   await page.fill('#pr-q', 'zamzam');

@@ -1,7 +1,7 @@
 // v15 Daily report (one tap per WhatsApp number), report settings, morning drawer approval (buka_kas).
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, jktToday, login, getDb, nav, asUser, editDb } = require('./helpers');
+const { SHOTS, jktToday, login, getDb, nav, asUser, editDb, scrollTo } = require('./helpers');
 
 const NF = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 });
 const rp = n => (n < 0 ? '-Rp ' : 'Rp ') + NF.format(Math.abs(Math.round(n)));
@@ -174,6 +174,6 @@ test('daily report: ① per cashier (sales per method, debt, drawer) then ② th
   await expect(page.locator('#dr-sec-cashiers')).toHaveText('① حصيلة كل كاشير');
   await expect(page.locator('#dr-sec-store')).toHaveText('② الحصيلة العامة للمتجر (كل الكاشيرات)');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-  await page.locator('#dr-cashiers').scrollIntoViewIfNeeded();
+  await scrollTo(page.locator('#dr-cashiers'));
   await page.screenshot({ path: path.join(SHOTS, 'phone-daily-cashiers-ar.png') });
 });

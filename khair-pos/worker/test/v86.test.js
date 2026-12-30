@@ -101,12 +101,12 @@ test('every change of a cost is kept with its day, old and new price, reason and
   assert.deepEqual(h1.changes.map((x) => [x.from, x.to, x.source, x.user, x.date]), [[100000, 105000, 'impor', 'Pemilik', DAY], [90000, 100000, 'masuk', 'Pemilik', DAY], [100000, 90000, 'ubah', 'Pemilik', DAY]]);
   assert.equal(h1.changes[2].note, 'salah ketik');
   assert.equal(h1.changes[1].ref, g.purchase_no); assert.equal(h1.changes[1].note, 'CV Sumber Makmur'); assert.equal(h1.changes[1].stock, 100);
-  // the manager and the accountant ask; the owner's approval applies it and keeps who asked
-  for (const [u, cost] of [['Jihan', 101000], ['Wahyu', 102000]]) {
+  // the accountant asks; the approval (the manager's since v87, or the owner's) applies it and keeps who asked
+  for (const [u, cost, by] of [['Wahyu', 101000, 'Jihan'], ['Wahyu', 102000, 'Pemilik']]) {
     const q = await ok(call(db, u, 'change_price', { product_id: 1, cost_price: cost, reason: 'nota baru' }));
-    assert.equal(q.applied, false); assert.equal(q.approval.approver_role, 'owner');
+    assert.equal(q.applied, false); assert.equal(q.approval.approver_role, 'manager');
     assert.equal((await ok(call(db, 'Pemilik', 'cost_history', { product_id: 1 }))).changes[0].to === cost, false, 'nothing changed yet');
-    await ok(call(db, 'Pemilik', 'decide_approval', { request_id: q.request_id, decision: 'approved' }));
+    await ok(call(db, by, 'decide_approval', { request_id: q.request_id, decision: 'approved' }));
     const top = (await ok(call(db, u, 'cost_history', { product_id: 1 }))).changes[0];
     assert.equal(top.to, cost); assert.equal(top.source, 'ubah'); assert.equal(top.ref, q.request_id); assert.match(top.note, new RegExp('diminta ' + u + ': nota baru'));
   }

@@ -2,7 +2,7 @@
 // daily server allowance is used, and is warned in the bell at 60% / 85%. The manager does not get it.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, login, nav, editDb } = require('./helpers');
+const { SHOTS, login, nav, editDb, scrollTo } = require('./helpers');
 
 test('owner: Settings shows today / yesterday use of the free allowance; the bell warns from 60%, red from 85%', async ({ page }) => {
   await login(page, 'Pemilik', '1234', '', { stay: true });
@@ -41,7 +41,7 @@ test('owner: Settings shows today / yesterday use of the free allowance; the bel
   await page.click('#tb-lang');
   await nav(page, 'settings');
   await expect(page.locator('#st-d1 h3')).toContainText('استهلاك الخادم المجاني');
-  await page.locator('#st-d1').scrollIntoViewIfNeeded();
+  await scrollTo(page.locator('#st-d1'));
   await page.screenshot({ path: path.join(SHOTS, 'phone-free-plan-ar.png') });
 });
 

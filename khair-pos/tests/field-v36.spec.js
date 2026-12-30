@@ -6,7 +6,7 @@
 //  · the good streets to go back to, the return time set by the manager / owner, and the owner's notice.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, jktToday, login, getDb, nav, closeModals, asUser, editDb, blockMapNetwork, openApp, enterKey, staffSession } = require('./helpers');
+const { SHOTS, jktToday, login, getDb, nav, closeModals, asUser, editDb, blockMapNetwork, openApp, enterKey, staffSession, scrollTo } = require('./helpers');
 
 const jpeg = (page, color) => page.evaluate(c => { const cv = document.createElement('canvas'); cv.width = 120; cv.height = 90; const g = cv.getContext('2d'); g.fillStyle = c; g.fillRect(0, 0, 120, 90); const d = cv.toDataURL('image/jpeg', 0.6); return d.slice(d.indexOf(',') + 1); }, color);
 
@@ -62,7 +62,7 @@ test('visits table: place, shop type, owner, stars, note and both photos of a ne
   await expect(page.locator('#shop-photos [data-ph="owner"] img')).toHaveAttribute('src', 'data:image/jpeg;base64,' + owner);
   await page.screenshot({ path: path.join(SHOTS, 'desktop-field-photos.png') });
   await closeModals(page);
-  await page.locator('#fd-vtable-panel').scrollIntoViewIfNeeded();
+  await scrollTo(page.locator('#fd-vtable-panel'));
   await page.screenshot({ path: path.join(SHOTS, 'desktop-field-visits-table.png') });
   // Arabic
   await page.evaluate(() => setLang('ar'));
@@ -136,7 +136,7 @@ test('orders map: every rep\'s orders of the period, numbered in acceptance orde
   await expect(page.locator('#fd-om-legend [data-om-user="Ahmad"]')).toContainText('2');
   await expect(page.locator('#fd-om-area-table tbody tr').first()).toHaveAttribute('data-area', 'Condet');
   await expect(page.locator('#fd-om-area-table tr[data-area="Condet"] [data-c="n"]')).toHaveText('2');
-  await page.locator('#fd-om-panel').scrollIntoViewIfNeeded();
+  await scrollTo(page.locator('#fd-om-panel'));
   await page.screenshot({ path: path.join(SHOTS, 'desktop-field-orders-map.png') });
   // tap the first pin → the order
   await page.locator('#fd-om-map .om-pin[data-seq="1"]').click();
@@ -190,7 +190,7 @@ test('good streets to go back to: listed per rep, the manager / owner sets the r
   await expect(page.locator('#fd-sr-list [data-sr-user="Ahmad"]')).toBeVisible();
   await expect(page.locator('#fd-sr-list .sr-row[data-k="st:jalan kosong"]')).toHaveCount(0); // no shop along it: not a good street
   await expect(page.locator('#fd-sr-n')).toHaveText('1');
-  await page.locator('#fd-sr-panel').scrollIntoViewIfNeeded();
+  await scrollTo(page.locator('#fd-sr-panel'));
   await page.screenshot({ path: path.join(SHOTS, 'desktop-field-street-return.png') });
   // the return time: 3–90 days; 30 days → not due any more
   await page.fill('#fd-sr-days', '2');

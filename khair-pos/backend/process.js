@@ -200,8 +200,9 @@ const myShift = shiftOf(me.name);
 // who may see costs — like approvalOut (a manager saw them in her notices while the same approval hid them).
 // v83 (owner 2026-12-09: «انزع نسبة الربح. لا أريد أن يرى نسبة الربح المدير والمحاسب»): the margin part is the owner's alone, even for
 // those who see costs.
+const COST_TEXT = /harga modal Rp [\d.]+ → Rp [\d.]+( \(stok -?[\d.]+, nilai Rp [\d.]+ → Rp [\d.]+\))?/g; // v87: as priceText writes it
 function noticeOut(o) {
-  if (!costOk()) o.summary = str(o.summary).replace(/cost_price -?\d+→-?\d+/g, 'cost_price (rahasia)');
+  if (!costOk()) o.summary = str(o.summary).replace(/cost_price -?\d+→-?\d+/g, 'cost_price (rahasia)').replace(COST_TEXT, 'harga modal (rahasia)');
   if (role !== 'owner') o.summary = str(o.summary).replace(/ ?\| ?laba -?[\d.,]+% → -?[\d.,]+%( \(Rp -?\d+ → Rp -?\d+\))?/g, '');
   return o;
 }
@@ -311,6 +312,7 @@ function isOldVoid(a) {
 function isOwnVoid(a) { return !!a && a.kind === 'void' && str(a.cashier).toLowerCase() === str(me.name).toLowerCase(); }
 function canDecide(a) {
   if (role === 'owner') return true;
+  if (a.kind === 'price') return role === 'manager' && (costOk() || !/"cost_price"/.test(str(a.payload))); // v87: every price request is the manager's (a cost only while she sees costs)
   if (a.approver_role === 'owner') return false;
   if (isOldVoid(a)) return false;
   if (isOwnVoid(a)) return false;
@@ -323,10 +325,10 @@ function approvalOut(a) {
   if (role !== 'owner' && o.payload) {
     try {
       const pl = JSON.parse(o.payload);
-      if (pl.changes && pl.changes.cost_price) { pl.changes.cost_price = { from: null, to: null, hidden: true }; }
+      if (pl.changes && pl.changes.cost_price && !costOk()) { pl.changes.cost_price = { from: null, to: null, hidden: true }; } // v87: whoever sees costs decides with the numbers
       o.payload = JSON.stringify(pl);
     } catch (e) { o.payload = ''; }
-    o.summary = str(o.summary).replace(/cost_price -?\d+→-?\d+/g, 'cost_price (rahasia)');
+    if (!costOk()) o.summary = str(o.summary).replace(/cost_price -?\d+→-?\d+/g, 'cost_price (rahasia)');
   }
   if (role !== 'owner' && a.kind === 'purchase_fix') {
     // Goods-in corrections: quantities only for kasir / manager (purchase prices stay with the owner).
@@ -671,12 +673,64 @@ function logAct(kind, summary, ref, amount, level) {
 // v29 (owner 2026-10-10): a notification addressed to specific roles (owner / manager / akuntan). Stored as an
 // activity entry of kind 'notifikasi' with the target roles in `ref`; each role's app surfaces the notices
 // addressed to it (bootstrap returns them). The owner also sees it in the full activity log.
-function notify(toRoles, summary, level) {
+function notify(toRoles, summary, level, detail) {
   const to = (Array.isArray(toRoles) ? toRoles : [toRoles]).join(',');
-  ops.activity.push(forWrite({
+  const row = {
     act_id: 'AC' + rand(8), at: new Date().toISOString(), act_date: jkDate(), user: me.name, role: role, kind: 'notifikasi',
     summary: str(summary).slice(0, 1000), ref: to.slice(0, 60), amount: 0, level: level || 'info'
-  }, -1));
+  };
+  if (detail) row.detail = JSON.stringify(detail); // v87: what the notice is about ({ k: 'price', pid, cost } / { k: 'minus' }): the app opens it with one tap
+  ops.activity.push(forWrite(row, -1));
+}
+/** v87: the 40 newest notices, and beside them the 40 newest price changes (a day of new prices must not push the others out); of the
+ *  "was sent to the owner" ones only the LAST. For a list sorted newest first. */
+function noticeCap() {
+  let n = 0, np = 0, sent = 0;
+  return function (a) {
+    if (!/^\{"k":"price"/.test(str(a.detail))) return ++n <= 40;
+    if (a.role === 'system' && ++sent > 1) return false;
+    return ++np <= 40;
+  };
+}
+/** A notice from the system itself: it also reaches the person whose action caused it (an app hides one's own notices). */
+function sysNotice(toRoles, summary, level, detail) {
+  notify(toRoles, summary, level, detail);
+  Object.assign(ops.activity[ops.activity.length - 1], { user: 'Sistem', role: 'system' });
+}
+// ---- v87 price changes (owner 2026-12-30: «وأي تغييرات في الأسعار ترسل إلى المدير ليتم الموافقة، وترسل لي نسخة أنا. عندما أفتح التطبيق أجد
+// فيها المعلومات كلها. نعم، المدير يعدل السعر التكلفة، ولكن ترسل إشعار إلي أنا، وتقوم بإرسال إشعار له أيضا: لقد أرسلنا التعديل الأخير إلى المالك») ----
+const rpD = function (v) { return 'Rp ' + String(Math.abs(money(v))).replace(/\B(?=(\d{3})+(?!\d))/g, '.'); };
+function priceText(p, changes) {
+  const L = { retail_price: 'harga jual', wholesale_price: 'harga grosir', cost_price: 'harga modal' }, st = Math.max(0, num(p.stock));
+  return str(p.name) + ': ' + ['cost_price', 'retail_price', 'wholesale_price'].filter(function (f) { return changes[f]; }).map(function (f) {
+    const c = changes[f];
+    return L[f] + ' ' + rpD(c.from) + ' → ' + rpD(c.to) + (f === 'cost_price' ? ' (stok ' + fmtN(p.stock) + ', nilai ' + rpD(st * c.from) + ' → ' + rpD(st * c.to) + ')' : '');
+  }).join(', ');
+}
+/** The owner's copy of a price change (or of a refusal), and the manager's "it was sent to the owner". */
+function tellPrice(p, changes, how, reason) {
+  const txt = priceText(p, changes) + ' | ' + how + (str(reason) ? ' | alasan: ' + str(reason).slice(0, 200) : ''), d = { k: 'price', pid: p.id, cost: !!changes.cost_price };
+  notify(['owner'], txt, 'warn', d);
+  if (role === 'manager') sysNotice(['manager'], 'Perubahan harga terakhir sudah dikirim ke pemilik — ' + txt, 'info', d);
+}
+// ---- v87 a stock below 0 (owner 2026-12-30: «الصنف الذي مخزونه أقل من 0 ترسل رسالة إلى المدير للاستفسار») ----
+// Asked on the next app start of anybody, once per product and again after a week while it is still below 0 (setting neg_told: product →
+// day; forgotten when the stock is right again, so the next time is told at once). From the products already loaded: no extra read.
+function tellNegative() {
+  const row = settingRows.find(function (x) { return x.skey === 'neg_told'; }), T = jkDate(), now = {}, fresh = [];
+  let told = {};
+  try { told = JSON.parse(row ? row.svalue : '{}') || {}; } catch (e) { told = {}; }
+  products.forEach(function (p) {
+    if (p.active === false || !(num(p.stock) < 0)) return;
+    const k = String(p.id), d = told[k];
+    if (isDate(d) && dayNum(T) - dayNum(d) < 7) now[k] = d; else { now[k] = T; fresh.push(p); }
+  });
+  if (!fresh.length && Object.keys(told).length === Object.keys(now).length) return;
+  ops.settings.push({ _id: row ? row.id : -1, skey: 'neg_told', svalue: JSON.stringify(now) });
+  if (!fresh.length) return;
+  fresh.sort(function (a, b) { return num(a.stock) - num(b.stock); });
+  sysNotice(['manager'], 'Stok di bawah 0 — mohon dijelaskan: ' + fresh.slice(0, 12).map(function (p) { return str(p.name).slice(0, 50) + ' (' + fmtN(p.stock) + ' ' + (str(p.unit) || 'pcs') + ')'; }).join(', ') +
+    (fresh.length > 12 ? ' dan ' + (fresh.length - 12) + ' barang lain' : '') + '. Biasanya barang masuk belum dicatat atau salah pilih barang saat jual.', 'warn', { k: 'minus' });
 }
 function fmtN(v) { return String(Math.round(num(v) * 1000) / 1000); }
 
@@ -799,6 +853,7 @@ function settingsOut() {
   st.repack_materials = matCatalog().map(function (x) { return ['owner', 'manager', 'akuntan'].indexOf(role) >= 0 ? { n: x.name, c: x.cost } : { n: x.name }; });
   // v56: the supplier directory in full for the owner, manager and accountant; the names only for the others (goods-in pickers)
   st.supplier_dir = supDir().map(function (x) { return ['owner', 'manager', 'akuntan'].indexOf(role) >= 0 ? x : { n: x.n }; });
+  delete st.neg_told; // v87: the server's own notebook
   delete st.acct_opening; // v67: the accounts' opening balances reach the Keuangan screen only (finance_position)
   // v71 security: a cashier / rep never receives the cold stores' and drivers' contacts, the Brad / Lalamove / attendance settings,
   // the names of locked accounts, the agreed limits or the shop's coordinates — none is used by their apps.
@@ -1656,6 +1711,7 @@ switch (req.action) {
         summary: ('Stok opname penuh TERLAMBAT ' + (-opn.days_left) + ' hari: jatuh tempo ' + opn.next_due + ', terakhir ' + (opn.last_full || 'belum pernah') + ' (setiap ' + opn.every_days + ' hari). Mulai hitung di Gudang → Stok opname.').slice(0, 1000),
         ref: 'owner,manager', amount: 0, level: 'warn' }, -1));
     }
+    tellNegative(); // v87
     return done({
       ok: true,
       user: { name: me.name, role: role },
@@ -1683,7 +1739,7 @@ switch (req.action) {
       // v29 (owner 2026-10-10): role-addressed notifications (kind 'notifikasi', target roles in ref) for the
       // owner / manager / accountant — e.g. "accountant approved a void", "price change by cashier".
       // v37: every invoice change (kind 'ubah_faktur') made by someone else is a notice for the owner too.
-      notifications: (role === 'owner' || role === 'manager' || role === 'akuntan') ? rows('Get Range Activity').filter(function (a) { return (a.kind === 'notifikasi' && String(a.ref || '').split(',').indexOf(role) >= 0) || (role === 'owner' && a.kind === 'ubah_faktur' && str(a.user).toLowerCase() !== me.name.toLowerCase()); }).map(clean).map(noticeOut).sort(function (a1, b1) { return String(b1.at).localeCompare(String(a1.at)); }).slice(0, 40) : [],
+      notifications: (role === 'owner' || role === 'manager' || role === 'akuntan') ? rows('Get Range Activity').filter(function (a) { return (a.kind === 'notifikasi' && String(a.ref || '').split(',').indexOf(role) >= 0) || (role === 'owner' && a.kind === 'ubah_faktur' && str(a.user).toLowerCase() !== me.name.toLowerCase()); }).map(clean).map(noticeOut).sort(function (a1, b1) { return String(b1.at).localeCompare(String(a1.at)); }).filter(noticeCap()) : [],
       server_time: new Date().toISOString()
     });
   }
@@ -1892,29 +1948,28 @@ switch (req.action) {
     if (!Object.keys(changes).length) return fail('INVALID', 'Tidak ada perubahan harga');
     // v86: the accountant asks for a cost correction only (Inventaris → Harga modal), and only while the owner lets her see costs
     if (role === 'akuntan' && (!costOk() || Object.keys(changes).some(function (f) { return f !== 'cost_price'; }))) return fail('FORBIDDEN', 'Akuntan hanya bisa mengusulkan koreksi harga modal');
-    // v29 (owner 2026-10-10): a cashier's price-change request goes to the manager AND accountant (mgr_akuntan);
-    // a cost-price change still needs the owner. The owner is notified of every price change. The manager still
-    // applies a non-cost change directly (she is an approver).
+    // v87 (owner 2026-12-30): every price request — a cost too — goes to the MANAGER, and the owner gets a copy of all of it; the
+    // manager's own change applies at once. Only while the owner hides the costs from her does a cost change still wait for the owner.
     const costChange = !!changes.cost_price;
-    const need = costChange ? 'owner' : 'mgr_akuntan';
+    const need = costChange && readSettings().akuntan_sees_cost !== true ? 'owner' : 'manager';
     const payload = JSON.stringify({ product_id: p.id, product_name: str(p.name), changes: changes, reason: str(data.reason) });
     const summary = 'Ubah harga ' + str(p.name) + ': ' + Object.keys(changes).map(function (f) { return f + ' ' + changes[f].from + '→' + changes[f].to; }).join(', ');
-    const allowed = role === 'owner' || (role === 'manager' && !costChange);
+    const allowed = role === 'owner' || (role === 'manager' && need === 'manager');
     if (allowed) {
       const np = applyPrices(p, changes);
       costWhy = { note: data.reason };
       const now = new Date().toISOString();
       ops.approvals.push(forWrite(newApproval({ summary: summary, note: str(data.reason), kind: 'price', ref: String(p.id), payload: payload,
-        approver_role: costChange ? 'owner' : 'manager', status: 'auto', decided_by: me.name, decided_at: now }), -1));
+        approver_role: need, status: 'auto', decided_by: me.name, decided_at: now }), -1));
       logAct('harga', summary + (str(data.reason) ? ' | ' + str(data.reason) : ''), String(p.id), 0, 'warn');
-      if (role !== 'owner') notify(['owner'], 'Harga diubah oleh ' + me.name + ': ' + summary.slice(0, 300), 'warn');
-      return done({ ok: true, applied: true, product: productOut(np) });
+      if (role !== 'owner') tellPrice(p, changes, 'diubah oleh manajer ' + me.name, data.reason); // v87
+      return done({ ok: true, applied: true, owner_told: role !== 'owner', product: productOut(np) });
     }
     const a = newApproval({ summary: summary, note: str(data.reason), kind: 'price', ref: String(p.id), payload: payload, approver_role: need });
     ops.approvals.push(forWrite(a, -1));
     logAct('minta_harga', 'Minta ' + summary + (str(data.reason) ? ' | ' + str(data.reason) : ''), String(p.id), 0, 'info');
-    notify(['owner', 'manager'], 'Permintaan ubah harga oleh ' + me.name + ': ' + summary.slice(0, 300), 'info');
-    return done({ ok: true, applied: false, request_id: a.request_id, approval: approvalOut(a) });
+    notify(['owner', 'manager'], 'Permintaan ubah harga oleh ' + me.name + ' — ' + priceText(p, changes) + (str(data.reason) ? ' | alasan: ' + str(data.reason).slice(0, 200) : '') + ' — menunggu ' + (need === 'owner' ? 'pemilik' : 'persetujuan manajer'), 'info', { k: 'price', pid: p.id, cost: costChange });
+    return done({ ok: true, applied: false, request_id: a.request_id, approval: approvalOut(a), approver_role: need });
   }
 
   // v20 price correction: a wrong price that was already sold. The manager picks the product, the wrong (old) price and the
@@ -2778,16 +2833,21 @@ switch (req.action) {
       finalStatus = decision === 'approved' ? 'used' : 'rejected';
       logAct(decision === 'approved' ? 'transfer_ok' : 'transfer_gagal', (decision === 'approved' ? 'Transfer masuk DIKONFIRMASI oleh ' + me.name : 'Transfer TIDAK diterima — ' + me.name + (str(data.note) ? ': ' + str(data.note) : '')) + ' | ' + str(a.summary), str(a.ref), money(a.total), decision === 'approved' ? 'info' : 'warn');
     }
-    if (decision === 'approved' && a.kind === 'price') {
+    if (a.kind === 'price') { // v87: also when it is refused, the owner reads who asked for what
       const p = productById[String(a.ref)];
-      if (!p) return fail('NOT_FOUND', 'Produk tidak ditemukan');
+      if (!p && decision === 'approved') return fail('NOT_FOUND', 'Produk tidak ditemukan');
       let pl = {};
       try { pl = JSON.parse(a.payload || '{}'); } catch (e) { pl = {}; }
       const changes = {};
       Object.keys(pl.changes || {}).forEach(function (f) { if (PRICE_FIELDS.indexOf(f) >= 0) changes[f] = { from: money(p[f]), to: money(pl.changes[f].to) }; });
-      out.product = productOut(applyPrices(p, changes));
-      costWhy = { source: 'ubah', ref: a.request_id, note: 'diminta ' + str(a.cashier) + (str(pl.reason) ? ': ' + str(pl.reason) : '') }; // v86
-      finalStatus = 'used';
+      if (decision === 'approved') {
+        out.product = productOut(applyPrices(p, changes));
+        costWhy = { source: 'ubah', ref: a.request_id, note: 'diminta ' + str(a.cashier) + (str(pl.reason) ? ': ' + str(pl.reason) : '') }; // v86
+        finalStatus = 'used';
+      }
+      const verb = decision === 'approved' ? 'DISETUJUI' : 'DITOLAK, harga tidak berubah —', why = [str(pl.reason), str(data.note)].filter(Boolean).join(' — ');
+      if (p && role === 'manager') { tellPrice(p, changes, verb + ' manajer ' + me.name + ', diminta ' + str(a.cashier), why); out.owner_told = true; }
+      else if (p && role === 'owner') notify(['manager'], priceText(p, changes) + ' | ' + verb + ' pemilik, diminta ' + str(a.cashier) + (why ? ' | alasan: ' + why.slice(0, 200) : ''), 'info', { k: 'price', pid: p.id, cost: !!changes.cost_price });
     }
     if (a.kind === 'kesepakatan') {
       if (str(a.cashier).toLowerCase() === me.name.toLowerCase()) return fail('FORBIDDEN', 'Kesepakatan harus dikonfirmasi pihak lain');
@@ -2980,11 +3040,11 @@ switch (req.action) {
     if (a.kind !== 'repack') logAct('keputusan', (decision === 'approved' ? 'Disetujui' : 'Ditolak') + ' (' + str(a.kind || 'credit') + ', diminta ' + str(a.cashier) + '): ' + str(a.summary).slice(0, 600) + (str(data.note) ? ' | ' + str(data.note) : ''), a.request_id, money(a.total), decision === 'approved' ? 'info' : 'warn');
     // v29 notifications: the owner always sees the log above. When the ACCOUNTANT decides a shared request,
     // also drop a manager + owner notice; a manager deciding void / price / goods-in mismatch notifies the owner.
-    if ((a.approver_role === 'mgr_akuntan' || a.kind === 'member') && a.kind !== 'repack') { // v38: a repack decision has its own notice above
-      const whatTxt = { purchase_mismatch: 'selisih penerimaan barang', void: 'pembatalan faktur', price: 'perubahan harga', member: 'pendaftaran member', expense_check: 'cek nota pengeluaran', product_new: 'produk baru dari kasir', buka_kas: 'buka kas (modal awal)' }[a.kind] || str(a.kind);
+    if ((a.approver_role === 'mgr_akuntan' || a.kind === 'member') && a.kind !== 'repack' && a.kind !== 'price') { // v38 / v87: a repack / price decision has its own notice above
+      const whatTxt = { purchase_mismatch: 'selisih penerimaan barang', void: 'pembatalan faktur', member: 'pendaftaran member', expense_check: 'cek nota pengeluaran', product_new: 'produk baru dari kasir', buka_kas: 'buka kas (modal awal)' }[a.kind] || str(a.kind);
       const verb = decision === 'approved' ? 'disetujui' : 'ditolak';
       if (role === 'akuntan') notify(['manager', 'owner'], 'Akuntan ' + me.name + ' ' + verb + ' ' + whatTxt + ': ' + str(a.summary).slice(0, 300), decision === 'approved' ? 'info' : 'warn');
-      else if (role === 'manager' && ['void', 'price', 'purchase_mismatch', 'expense_check'].indexOf(a.kind) >= 0) notify(['owner'], 'Manajer ' + me.name + ' ' + verb + ' ' + whatTxt + ': ' + str(a.summary).slice(0, 300), decision === 'approved' ? 'info' : 'warn');
+      else if (role === 'manager' && ['void', 'purchase_mismatch', 'expense_check'].indexOf(a.kind) >= 0) notify(['owner'], 'Manajer ' + me.name + ' ' + verb + ' ' + whatTxt + ': ' + str(a.summary).slice(0, 300), decision === 'approved' ? 'info' : 'warn');
       // v36: the morning opening is shared by the manager and the accountant — the other one sees it was already decided.
       else if (role === 'manager' && a.kind === 'buka_kas') notify(['akuntan'], 'Manajer ' + me.name + ' ' + verb + ' ' + whatTxt + ': ' + str(a.summary).slice(0, 300), decision === 'approved' ? 'info' : 'warn');
     }
@@ -3011,18 +3071,22 @@ switch (req.action) {
       if (role !== 'manager' && role !== 'akuntan' && !(role === 'kasir' && fromGoodsIn)) return fail('FORBIDDEN', 'Hanya pemilik, manajer atau akuntan');
       if (data.id) return fail('FORBIDDEN', 'Hanya pemilik yang boleh mengubah produk yang sudah ada');
     }
-    const name = safeName(data.name, 80);
-    if (!name) return fail('INVALID', str(data.name) ? 'Nama produk hanya boleh huruf, angka dan . , \' & ( ) / % + # -' : 'Nama produk wajib');
-    const sku = str(data.sku);
-    if (sku && !/^[A-Za-z0-9._-]{1,40}$/.test(sku)) return fail('INVALID', 'SKU / barcode hanya boleh huruf, angka, titik, garis');
-    if (str(data.category) && !safeName(data.category, 40)) return fail('INVALID', 'Kategori hanya boleh huruf dan angka');
-    if (str(data.unit) && !/^[\p{L}\p{N} .\/-]{1,15}$/u.test(str(data.unit))) return fail('INVALID', 'Satuan tidak valid');
-    if (str(data.supplier) && !safeName(data.supplier, 80)) return fail('INVALID', 'Nama pemasok hanya boleh huruf dan angka');
-    if (str(data.size).length > 40) return fail('INVALID', 'Ukuran terlalu panjang');
-    if (str(data.weight).length > 40) return fail('INVALID', 'Berat terlalu panjang');
-    if (str(data.exp_date) && !isDate(data.exp_date)) return fail('INVALID', 'Tanggal kedaluwarsa tidak valid (YYYY-MM-DD)');
     const existing = data.id ? productById[String(data.id)] : null;
     if (data.id && !existing) return fail('NOT_FOUND', 'Produk tidak ditemukan');
+    // v87 (owner 2026-12-30: «بعض الأصناف لا يمكن إدخال تسعيرتها، وهي أصناف قديمة موجودة هناك في المحل»): the products imported at the
+    // start keep names, barcodes, categories and units the form's rules refuse, so even a new price was refused with them. What is
+    // left exactly as it was is not checked again; whatever is typed anew still is.
+    const kept = function (f) { return !!existing && str(data[f]) === str(existing[f]); };
+    const name = kept('name') ? str(existing.name) : safeName(data.name, 80);
+    if (!name) return fail('INVALID', str(data.name) ? 'Nama produk hanya boleh huruf, angka dan . , \' & ( ) / % + # -' : 'Nama produk wajib');
+    const sku = str(data.sku);
+    if (sku && !kept('sku') && !/^[A-Za-z0-9._-]{1,40}$/.test(sku)) return fail('INVALID', 'SKU / barcode hanya boleh huruf, angka, titik, garis');
+    if (str(data.category) && !kept('category') && !safeName(data.category, 40)) return fail('INVALID', 'Kategori hanya boleh huruf dan angka');
+    if (str(data.unit) && !kept('unit') && !/^[\p{L}\p{N} .\/-]{1,15}$/u.test(str(data.unit))) return fail('INVALID', 'Satuan tidak valid');
+    if (str(data.supplier) && !kept('supplier') && !safeName(data.supplier, 80)) return fail('INVALID', 'Nama pemasok hanya boleh huruf dan angka');
+    if (!kept('size') && str(data.size).length > 40) return fail('INVALID', 'Ukuran terlalu panjang');
+    if (!kept('weight') && str(data.weight).length > 40) return fail('INVALID', 'Berat terlalu panjang');
+    if (str(data.exp_date) && !isDate(data.exp_date)) return fail('INVALID', 'Tanggal kedaluwarsa tidak valid (YYYY-MM-DD)');
     // v36 (owner: "بضاعة جديدة في فاتورة المزود ← يسأل الحجم والوزن والفئة"): a new product from a supplier invoice needs
     // its category and its size or weight; a cashier's also needs its selling price, and must not duplicate a name.
     // v63: a packaging material (sticker, jar …) received at goods-in: no selling price, no size; what it is used for instead
@@ -3038,7 +3102,7 @@ switch (req.action) {
     if (fromGoodsIn) {
       if (products.some(function (x) { return str(x.name).toLowerCase() === name.toLowerCase(); })) return fail('INVALID', 'Produk dengan nama ini sudah ada — pilih dari daftar');
     }
-    if (sku && products.some(function (p) { return str(p.sku) === sku && (!existing || p.id !== existing.id); })) return fail('INVALID', 'SKU/barcode sudah dipakai');
+    if (sku && !kept('sku') && products.some(function (p) { return str(p.sku) === sku && (!existing || p.id !== existing.id); })) return fail('INVALID', 'SKU/barcode sudah dipakai');
     const p = {
       sku: sku, name: name, category: str(data.category), unit: str(data.unit) || 'pcs',
       cost_price: money(data.cost_price), retail_price: money(data.retail_price), wholesale_price: money(data.wholesale_price),
@@ -3062,9 +3126,12 @@ switch (req.action) {
     // v81: shown in Khair Kasir's product grid or not (staff 2026-12-08: «we only want to display products that are ready and available
     // for sale»); a hidden product stays in the product list and is still sold when its barcode is scanned
     p.kasir_hide = data.kasir_hide !== undefined ? data.kasir_hide === true : (existing ? existing.kasir_hide === true : false);
-    if (p.loose && !looseUnitOk(p.unit)) return fail('INVALID', 'Barang curah dijual per kg / gram / ons — ubah satuannya dulu');
+    if (p.loose && !(existing && existing.loose === true && kept('unit')) && !looseUnitOk(p.unit)) return fail('INVALID', 'Barang curah dijual per kg / gram / ons — ubah satuannya dulu');
+    // v87: an older set-up left as it was does not stand in the way of a price (starting a repack still checks it: repack_start)
+    const sameSetup = !!existing && num(existing.repack_from) > 0 && num(data.repack_from) === num(existing.repack_from) && KMeasure.round(num(data.repack_qty)) === KMeasure.round(num(existing.repack_qty)) && kept('name') && kept('unit');
+    if (sameSetup) { p.repack_from = existing.repack_from; p.repack_qty = existing.repack_qty; }
     // Repacked in the shop: this product is made from a bulk product (repack_from), repack_qty of its unit per piece.
-    if (num(data.repack_from) > 0) {
+    if (num(data.repack_from) > 0 && !sameSetup) {
       const bulk = productById[String(data.repack_from)];
       if (!bulk || (existing && bulk.id === existing.id)) return fail('INVALID', 'Produk curah (asal kemasan) tidak valid');
       if (!(num(data.repack_qty) > 0)) return fail('INVALID', 'Isi per kemasan wajib diisi');

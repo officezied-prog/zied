@@ -52,8 +52,7 @@ const MockServer = (() => {
   }
   let stripRole = ''; // v83: a discount's profit is the owner's alone (07 Oct the manager saw it too); she is told only that it sells under cost
   function stripProfit(o) {
-    // cost prices stay, profit never — but approval payloads (prices / fix / retur values) are still owner-only, as in strip().
-    if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.payload === 'string' && o.kind === 'price') o = Object.assign({}, o, { payload: stripPayload(o.payload) });
+    // cost prices stay (v87: in a price request too — the manager decides it with the numbers), profit never; fix / retur values as in strip().
     if (o && typeof o === 'object' && !Array.isArray(o) && o.request_id && (o.kind === 'purchase_fix' || o.kind === 'discount' || o.kind === 'retur')) o = aprOut(o);
     if (Array.isArray(o)) return o.map(stripProfit);
     if (o && typeof o === 'object') { const r = {}; for (const k in o) if (k !== 'profit' && k !== 'line_profit') r[k] = stripProfit(o[k]); return r; }
@@ -191,6 +190,33 @@ const MockServer = (() => {
     db.activity = db.activity || [];
     db.activity.push({ id: nextId(db, 'activity'), act_id: 'AC' + Math.random().toString(36).slice(2, 10).toUpperCase(), at: new Date().toISOString(), act_date: jktDate(), user: u.name, role: u.role, kind: 'notifikasi', summary, ref: 'owner', amount: 0, level: level || 'info' });
   }
+  /* v87 (as backend/process.js): the owner's copy of every price change, the manager's "sent to the owner", a stock below 0 → the manager */
+  const rpD = v => 'Rp ' + String(Math.abs(Math.round(Number(v) || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const COST_TEXT = /harga modal Rp [\d.]+ → Rp [\d.]+( \(stok -?[\d.]+, nilai Rp [\d.]+ → Rp [\d.]+\))?/g;
+  const priceText = (p, ch) => p.name + ': ' + ['cost_price', 'retail_price', 'wholesale_price'].filter(f => ch[f]).map(f => ({ retail_price: 'harga jual', wholesale_price: 'harga grosir', cost_price: 'harga modal' })[f] + ' ' + rpD(ch[f].from) + ' → ' + rpD(ch[f].to)
+    + (f === 'cost_price' ? ' (stok ' + Math.round(Number(p.stock) * 1000) / 1000 + ', nilai ' + rpD(Math.max(0, Number(p.stock)) * ch[f].from) + ' → ' + rpD(Math.max(0, Number(p.stock)) * ch[f].to) + ')' : '')).join(', ');
+  function roleNotice(db, u, to, summary, level, detail) {
+    (db.activity = db.activity || []).push({ id: nextId(db, 'activity'), act_id: 'AC' + Math.random().toString(36).slice(2, 10).toUpperCase(), at: new Date().toISOString(), act_date: jktDate(), user: u ? u.name : 'Sistem', role: u ? u.role : 'system', kind: 'notifikasi', summary: String(summary).slice(0, 1000), ref: to, amount: 0, level: level || 'info', detail: detail ? JSON.stringify(detail) : '' });
+  }
+  function tellPrice(db, u, p, ch, how, reason) {
+    const txt = priceText(p, ch) + ' | ' + how + (reason ? ' | alasan: ' + String(reason).slice(0, 200) : ''), d = { k: 'price', pid: p.id, cost: !!ch.cost_price };
+    roleNotice(db, u, 'owner', txt, 'warn', d);
+    if (u.role === 'manager') roleNotice(db, null, 'manager', 'Perubahan harga terakhir sudah dikirim ke pemilik — ' + txt, 'info', d);
+  }
+  function noticeCap() { let n = 0, np = 0, sent = 0; return a => !/^\{"k":"price"/.test(String(a.detail || '')) ? ++n <= 40 : a.role === 'system' && ++sent > 1 ? false : ++np <= 40; }
+  function tellNegative(db) {
+    const told = db.settings.neg_told && typeof db.settings.neg_told === 'object' ? db.settings.neg_told : {}, T = jktDate(), now = {}, fresh = [];
+    db.products.forEach(p => {
+      if (p.active === false || !(Number(p.stock) < 0)) return;
+      const d = told[p.id];
+      if (d && Math.round((Date.parse(T) - Date.parse(d)) / 86400000) < 7) now[p.id] = d; else { now[p.id] = T; fresh.push(p); }
+    });
+    if (!fresh.length && Object.keys(told).length === Object.keys(now).length) return;
+    db.settings.neg_told = now; db._dirty = true;
+    if (!fresh.length) return;
+    fresh.sort((a, b) => Number(a.stock) - Number(b.stock));
+    roleNotice(db, null, 'manager', 'Stok di bawah 0 — mohon dijelaskan: ' + fresh.slice(0, 12).map(p => String(p.name).slice(0, 50) + ' (' + Math.round(Number(p.stock) * 1000) / 1000 + ' ' + (p.unit || 'pcs') + ')').join(', ') + (fresh.length > 12 ? ' dan ' + (fresh.length - 12) + ' barang lain' : '') + '. Biasanya barang masuk belum dicatat atau salah pilih barang saat jual.', 'warn', { k: 'minus' });
+  }
   const rpDots = v => (v > 0 ? '+' : v < 0 ? '-' : '') + 'Rp ' + String(Math.round(Math.abs(v))).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
   const countValueText = (db, lines) => { const ch = (lines || []).filter(l => Number(l.diff)); return ch.length ? ' (nilai modal ' + rpDots(ch.reduce((s, l) => { const p = db.products.find(x => x.id === Number(l.product_id)); return s + Number(l.diff) * Number(p ? p.cost_price : 0); }, 0)) + ')' : ''; };
   function stockCount(db, u, data) {
@@ -278,7 +304,7 @@ const MockServer = (() => {
   const voidSaleDate = a => { try { const pl = JSON.parse(a.payload || '{}'); if (pl && isYmd(pl.sale_date)) return pl.sale_date; } catch (e) { } const m = /(\d{4}-\d{2}-\d{2})/.exec(strv(a.summary)); return m ? m[1] : ''; };
   const isOldVoid = a => !!a && a.kind === 'void' && (!voidSaleDate(a) || voidSaleDate(a) < jktDate());
   const isOwnVoid = (u, a) => !!a && a.kind === 'void' && strv(a.cashier).toLowerCase() === strv(u.name).toLowerCase(); // never decide your own void
-  const canDecideAp = (u, a) => u.role === 'owner' || (a.approver_role !== 'owner' && !isOldVoid(a) && !isOwnVoid(u, a) && (a.approver_role === 'mgr_akuntan' ? ['manager', 'akuntan'].includes(u.role) : u.role === 'manager'));
+  const canDecideAp = (u, a) => u.role === 'owner' || a.kind === 'price' ? u.role === 'owner' || (u.role === 'manager' && ((load().settings || {}).akuntan_sees_cost === true || !/"cost_price"/.test(strv(a.payload)))) /* v87 */ : (a.approver_role !== 'owner' && !isOldVoid(a) && !isOwnVoid(u, a) && (a.approver_role === 'mgr_akuntan' ? ['manager', 'akuntan'].includes(u.role) : u.role === 'manager'));
   function logAct(db, u, kind, summary, ref, amount, level) {
     db.activity = db.activity || [];
     db.activity.push({ id: nextId(db, 'activity'), act_id: 'AC' + randId(8), at: new Date().toISOString(), act_date: jktDate(), user: u.name, role: roleOf(u), kind,
@@ -352,6 +378,7 @@ const MockServer = (() => {
     const st = Object.assign({}, V16_DEFAULTS, db.settings);
     st.repack_materials = window.KRepackMock ? window.KRepackMock.catalogOut(db, role) : []; // v50: names only for the cashier / rep
     st.supplier_dir = (Array.isArray(db.settings.supplier_dir) ? db.settings.supplier_dir : []).map(x => ['owner', 'manager', 'akuntan'].includes(role) ? x : { n: x.n }); // v56
+    delete st.neg_told; // v87
     delete st.acct_opening; // v67: the accounts' opening balances reach the Keuangan screen only (finance_position)
     if (st.opname_state && typeof st.opname_state === 'object') { const o = Object.assign({}, st.opname_state); o.counted_n = Array.isArray(o.counted) ? o.counted.length : 0; delete o.counted; st.opname_state = o; }
     return st;
@@ -1312,13 +1339,13 @@ const MockServer = (() => {
         logAct(db, u, 'pindah_stok', (toShop ? 'Gudang → toko: ' : 'Toko → gudang: ') + mv.map(x => x.p.name + ' ' + fmtN(x.q) + ' ' + strv(x.p.unit)).join('; ') + (mnote ? ' | ' + mnote : ''), '', 0, 'info');
         return { stock: mv.map(x => ({ product_id: x.p.id, stock: num(x.p.stock), shop_stock: x.sh, gudang_stock: roundQty(num(x.p.stock) - x.sh) })) };
       }
-      case 'bootstrap': return { opname: opnameBoot(db), user: { name: u.name, role: roleOf(u) }, products: db.products.map(p => costNamesFor(db, prodOut(p), u.role)), customers: db.customers, settings: settingsOut(db, u.role), ai_reader: (() => { try { return localStorage.getItem('kmock.ai') !== 'off'; } catch (e) { return true; } })(), repacks_open: window.KRepackMock.openList(db, u.role), purchase_checks: isAppr(u) || u.role === 'akuntan' ? purchaseChecks(db) : null, via_master: viaMaster, must_change: u.must_change === true && !viaMaster,
+      case 'bootstrap': tellNegative(db); /* v87 */ return { opname: opnameBoot(db), user: { name: u.name, role: roleOf(u) }, products: db.products.map(p => costNamesFor(db, prodOut(p), u.role)), customers: db.customers, settings: settingsOut(db, u.role), ai_reader: (() => { try { return localStorage.getItem('kmock.ai') !== 'off'; } catch (e) { return true; } })(), repacks_open: window.KRepackMock.openList(db, u.role), purchase_checks: isAppr(u) || u.role === 'akuntan' ? purchaseChecks(db) : null, via_master: viaMaster, must_change: u.must_change === true && !viaMaster,
         users: db.users.map(x => owner ? { name: x.name, role: x.role, active: x.active, must_change: x.must_change === true, locked: Date.parse(x.locked_until) > Date.now(), tamper: isLockedAcct(x.name), has_master: x.role === 'owner' && isHash(x.master_hash) } : { name: x.name, role: x.role, active: x.active }), server_time: new Date().toISOString(), approvals_pending: ['owner', 'manager'].includes(u.role) ? db.approvals.filter(x => x.status === 'pending').length : 0,
         shift: blind(shiftSummary(db, openShiftOf(db, u.name)), u.role), open_shifts: ['owner', 'manager'].includes(u.role) ? db.shifts.filter(x => x.status === 'open').map(x => shiftSummary(db, x)) : [],
         activity_recent: owner ? db.activity.filter(a => a.act_date >= addDays(jktDate(), -7) && a.act_date <= jktDate()).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 100) : [],
         // v38 (owner 2026-10-12: "For any notice come to me make for me I can reply"): the role-addressed notices, as the server returns them
-        notifications: ['owner', 'manager', 'akuntan'].includes(u.role) ? db.activity.filter(a => a.act_date >= addDays(jktDate(), -7) && ((a.kind === 'notifikasi' && String(a.ref || '').split(',').includes(u.role)) || (owner && a.kind === 'ubah_faktur' && String(a.user).toLowerCase() !== String(u.name).toLowerCase()))).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 40)
-          .map(a => owner ? a : Object.assign({}, a, { summary: strv(a.summary).replace(/ ?\| ?laba -?[\d.,]+% → -?[\d.,]+%( \(Rp -?\d+ → Rp -?\d+\))?/g, '') })) : [] }; // v83: margins are the owner's
+        notifications: ['owner', 'manager', 'akuntan'].includes(u.role) ? db.activity.filter(a => a.act_date >= addDays(jktDate(), -7) && ((a.kind === 'notifikasi' && String(a.ref || '').split(',').includes(u.role)) || (owner && a.kind === 'ubah_faktur' && String(a.user).toLowerCase() !== String(u.name).toLowerCase()))).sort((a, b) => String(b.at).localeCompare(String(a.at))).filter(noticeCap())
+          .map(a => owner ? a : Object.assign({}, a, { summary: (mockCostOk(db, u) ? strv(a.summary) : strv(a.summary).replace(COST_TEXT, 'harga modal (rahasia)')).replace(/ ?\| ?laba -?[\d.,]+% → -?[\d.,]+%( \(Rp -?\d+ → Rp -?\d+\))?/g, '') })) : [] }; // v83: margins are the owner's
       case 'device_ping': {
         if (!deviceTouch(db, u, data.device, true)) throw E('INVALID', 'device.id tidak valid');
         return { require_location: db.settings.require_device_location === true, server_time: new Date().toISOString() };
@@ -1599,6 +1626,12 @@ const MockServer = (() => {
           for (const [f, ch] of Object.entries(pl.changes || {})) p[f] = int(ch.to);
           out.product = p;
         }
+        if (ap.kind === 'price' && prodById(ap.ref)) { // v87: told whatever the answer
+          let pl = {}; try { pl = JSON.parse(ap.payload || '{}'); } catch (e) { pl = {}; }
+          const ok = data.decision === 'approved', verb = ok ? 'DISETUJUI' : 'DITOLAK, harga tidak berubah —', why = [strv(pl.reason), strv(data.note)].filter(Boolean).join(' — '), p = prodById(ap.ref);
+          if (u.role === 'manager') { tellPrice(db, u, p, pl.changes || {}, verb + ' manajer ' + u.name + ', diminta ' + strv(ap.cashier), why); out.owner_told = true; }
+          else roleNotice(db, u, 'manager', priceText(p, pl.changes || {}) + ' | ' + verb + ' pemilik, diminta ' + strv(ap.cashier) + (why ? ' | alasan: ' + why : ''), 'info', { k: 'price', pid: p.id, cost: !!(pl.changes || {}).cost_price });
+        }
         if (data.decision === 'approved' && ap.kind === 'opname') { out.stock = applyOpnameV37(db, u, ap, u.name); out.opname = opnameStatus(db); }
         if (ap.kind === 'opname' && u.role !== 'owner') { // v40: the owner is told what the manager decided (as on the server)
           let plN = {}; try { plN = JSON.parse(ap.payload || '{}'); } catch (e) { }
@@ -1827,19 +1860,22 @@ const MockServer = (() => {
         if (!Object.keys(changes).length) throw E('INVALID', 'No price change');
         if (u.role === 'akuntan' && (!mockCostOk(db, u) || Object.keys(changes).some(f => f !== 'cost_price'))) throw E('FORBIDDEN', 'Akuntan hanya bisa mengusulkan koreksi harga modal'); // v86
         const reason = String(data.reason || '').trim();
-        const direct = u.role === 'owner' || (u.role === 'manager' && !changes.cost_price);
+        const need = changes.cost_price && db.settings.akuntan_sees_cost !== true ? 'owner' : 'manager'; // v87: the manager decides every price, a cost too (while she sees costs)
+        const direct = u.role === 'owner' || (u.role === 'manager' && need === 'manager');
         const payload = JSON.stringify({ changes, product_name: p.name, reason });
-        const fields = { kind: 'price', ref: p.id, approver_role: changes.cost_price ? 'owner' : 'manager', customer_id: null, customer_name: '', total: 0, debt_amount: 0, summary: p.name, payload };
+        const fields = { kind: 'price', ref: p.id, approver_role: need, customer_id: null, customer_name: '', total: 0, debt_amount: 0, summary: p.name, payload };
         const psum = 'Ubah harga ' + p.name + ': ' + Object.keys(changes).map(f => f + ' ' + changes[f].from + '→' + changes[f].to).join(', ');
         if (direct) {
           for (const [f, ch] of Object.entries(changes)) p[f] = ch.to;
           newApproval(db, u, Object.assign(fields, { status: 'auto', decided_by: u.name, decided_at: jktISO() }));
           logAct(db, u, 'harga', psum + (reason ? ' | ' + reason : ''), String(p.id), 0, 'warn');
-          return { applied: true, product: p };
+          if (u.role !== 'owner') tellPrice(db, u, p, changes, 'diubah oleh manajer ' + u.name, reason);
+          return { applied: true, owner_told: u.role !== 'owner', product: p };
         }
         logAct(db, u, 'minta_harga', 'Minta ' + psum + (reason ? ' | ' + reason : ''), String(p.id), 0, 'info');
         const approval = newApproval(db, u, fields);
-        return { applied: false, request_id: approval.request_id, approval };
+        roleNotice(db, u, 'owner,manager', 'Permintaan ubah harga oleh ' + u.name + ' — ' + priceText(p, changes) + (reason ? ' | alasan: ' + reason : '') + ' — menunggu ' + (need === 'owner' ? 'pemilik' : 'persetujuan manajer'), 'info', { k: 'price', pid: p.id, cost: !!changes.cost_price });
+        return { applied: false, request_id: approval.request_id, approval, approver_role: need };
       }
       case 'open_shift': {
         if (roleOf(u) !== 'kasir' && roleOf(u) !== 'manager') throw E('FORBIDDEN', 'Buka kas hanya dari akun kasir atau manajer (aplikasi Khair Kasir)');
@@ -1934,7 +1970,10 @@ const MockServer = (() => {
           if (u.role !== 'manager' && u.role !== 'akuntan' && !(u.role === 'kasir' && fromGoodsIn)) throw E('FORBIDDEN', 'Hanya pemilik, manajer atau akuntan');
           if (data.id) throw E('FORBIDDEN', 'Hanya pemilik yang boleh mengubah produk yang sudah ada');
         }
-        const name = safeName(data.name, 80);
+        // v87: what an older product already has is not checked again (as on the server)
+        const was = data.id ? prodById(data.id) : null, kept = f => !!was && strv(data[f]) === strv(was[f]);
+        const sameSetup = !!was && num(was.repack_from) > 0 && num(data.repack_from) === num(was.repack_from) && KMeasure.round(num(data.repack_qty)) === KMeasure.round(num(was.repack_qty)) && kept('name') && kept('unit');
+        const name = kept('name') ? strv(was.name) : safeName(data.name, 80);
         if (!name) throw E('INVALID', strv(data.name) ? 'Nama produk hanya boleh huruf, angka dan . , \' & ( ) / % + # -' : 'Nama produk wajib');
         // v36 (owner: "بضاعة جديدة في فاتورة المزود ← يسأل الحجم والوزن والفئة"): from a supplier invoice, category + size/weight are required
         // v63: a packaging material (sticker, jar …): no selling price, no size — the packs it is used for instead (as on the server)
@@ -1951,15 +1990,16 @@ const MockServer = (() => {
           if (db.products.some(p => strv(p.name).toLowerCase() === name.toLowerCase())) throw E('INVALID', 'Produk dengan nama ini sudah ada — pilih dari daftar');
         }
         const sku = String(data.sku || '').trim();
-        if (sku && !/^[A-Za-z0-9._-]{1,40}$/.test(sku)) throw E('INVALID', 'SKU / barcode hanya boleh huruf, angka, titik, garis');
-        if (strv(data.category) && !safeName(data.category, 40)) throw E('INVALID', 'Kategori hanya boleh huruf dan angka');
-        if (strv(data.unit) && !/^[\p{L}\p{N} .\/-]{1,15}$/u.test(strv(data.unit))) throw E('INVALID', 'Satuan tidak valid');
-        if (strv(data.supplier) && !safeName(data.supplier, 80)) throw E('INVALID', 'Nama pemasok hanya boleh huruf dan angka');
-        if (sku && db.products.some(p => p.sku === sku && p.id !== Number(data.id))) throw E('INVALID', 'SKU already used');
+        if (sku && !kept('sku') && !/^[A-Za-z0-9._-]{1,40}$/.test(sku)) throw E('INVALID', 'SKU / barcode hanya boleh huruf, angka, titik, garis');
+        if (strv(data.category) && !kept('category') && !safeName(data.category, 40)) throw E('INVALID', 'Kategori hanya boleh huruf dan angka');
+        if (strv(data.unit) && !kept('unit') && !/^[\p{L}\p{N} .\/-]{1,15}$/u.test(strv(data.unit))) throw E('INVALID', 'Satuan tidak valid');
+        if (strv(data.supplier) && !kept('supplier') && !safeName(data.supplier, 80)) throw E('INVALID', 'Nama pemasok hanya boleh huruf dan angka');
+        if (sku && !kept('sku') && db.products.some(p => p.sku === sku && p.id !== Number(data.id))) throw E('INVALID', 'SKU already used');
         if (data.id && !prodById(data.id)) throw E('NOT_FOUND', 'product');
         // repacked in the shop: made from a bulk product (repack_from), repack_qty of the bulk unit per piece
         const rp = { supplier: strv(data.supplier).slice(0, 80), repack_from: 0, repack_qty: 0 };
-        if (num(data.repack_from) > 0) {
+        if (sameSetup) { rp.repack_from = was.repack_from; rp.repack_qty = was.repack_qty; }
+        else if (num(data.repack_from) > 0) {
           const bulk = prodById(data.repack_from);
           if (!bulk || (data.id && bulk.id === Number(data.id))) throw E('INVALID', 'Produk curah (asal kemasan) tidak valid');
           if (!(num(data.repack_qty) > 0)) throw E('INVALID', 'Isi per kemasan wajib diisi');

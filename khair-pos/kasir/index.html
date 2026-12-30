@@ -118,7 +118,7 @@ CONFIG.ATT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
 // Field-sales backend (separate n8n workflow): the cashier reads field reps' orders read-only (cashier_orders).
 CONFIG.FIELD_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field';
-const APP_VERSION = 'kasir-1.14.0';
+const APP_VERSION = 'kasir-1.15.0';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -974,7 +974,7 @@ function startSession(user, role, hash, offline, opts = {}) {
   S.user = user; S.role = role; S.pin_hash = hash; S.lastActivity = Date.now(); S.viaMaster = !!opts.viaMaster;
   KS.set('session', { user, role }); SESS.set({ user, role, pin_hash: hash, via: S.viaMaster }); store.set('last_user', user);
   L.pin = ''; L.busy = false;
-  if (!sameUser) { S.view = 'sell'; AP.list = []; AP.count = 0; AP.seen = null; S.cart = null; }
+  if (!sameUser) { S.view = 'sell'; AP.list = []; AP.count = 0; AP.seen = null; AP.from = AP.n + 1; S.cart = null; }
   enterApp(offline);
 }
 async function enterApp(offline) {
@@ -1013,7 +1013,7 @@ function forceRelogin(e) {
 }
 function logout() {
   S.pin_hash = ''; S.user = ''; S.role = ''; S.inApp = false; S.shift = null; S.cart = null; KS.del('session'); SESS.del();
-  L.sel = ''; AP.list = []; AP.count = 0;
+  L.sel = ''; AP.list = []; AP.count = 0; AP.from = AP.n + 1;
   try { if (window.KChatUI) KChatUI.stop(); } catch (e) { }
   showLogin('users');
 }
@@ -4472,7 +4472,7 @@ function openPriceChange(p) {
       const res = await api('change_price', data);
       if (res.applied) {
         const np = noCost(Object.assign({}, res.product)); Object.assign(p, np, { stock: p.stock }); applyData({}); saveCache();
-        closeModal(true); toast(t('price.applied'), 'ok'); renderGrid();
+        closeModal(true); toast(t(res.owner_told ? 'price.owner_told' : 'price.applied'), 'ok', res.owner_told ? 5000 : undefined); renderGrid();
       } else {
         $('#pc-res', el).innerHTML = `<div class="status perlu_cek" id="pc-pending"><div class="st">${esc(t('price.pending'))}</div><div>${esc(t('apr.request_id'))}: <b>${esc(res.request_id)}</b></div></div>`;
         $('#pc-ok', el).hidden = true;
@@ -4808,7 +4808,8 @@ function drawMyRequests(el) {
 }
 
 /* ========== Approvals inbox (manager / owner) ========== */
-const AP = { list: [], count: 0, seen: null };
+// v87: an answer asked for before the last decision (or by the last person, or before a newer one) is old: it brought a decided card back
+const AP = { list: [], count: 0, seen: null, n: 0, from: 0 };
 function updateApprovalBadge() {
   const b = $('#tb-appr'); if (!b) return;
   b.hidden = !isApprover() || !S.inApp;
@@ -4819,12 +4820,14 @@ function updateApprovalBadge() {
 async function pollApprovals() {
   if (!isApprover() || !S.inApp || !S.pin_hash || $('#app').hidden) return;
   try {
-    const r = await api('list_approvals');
+    const n = ++AP.n, r = await api('list_approvals');
+    if (n < AP.from) return;
+    AP.from = n;
     // an agreement I proposed waits for the other party: not in my inbox
     const list = (r.approvals || []).filter(a => (!a.status || a.status === 'pending') && !(['kesepakatan', 'buka_kas'].includes(a.kind) && String(a.cashier || '').toLowerCase() === String(S.user || '').toLowerCase()));
     const fresh = AP.seen ? list.filter(a => !AP.seen.has(a.request_id)) : [];
     AP.seen = AP.seen || new Set(); list.forEach(a => AP.seen.add(a.request_id));
-    AP.list = list; AP.count = list.length;
+    AP.list = list.map(aprNoCost); AP.count = list.length;
     if (fresh.length) { beep(); toast(t('apr.new_toast', { cashier: fresh[0].cashier }), 'warn', 5000); }
     updateApprovalBadge();
     const box = $('#apr-inbox'); if (box) drawInbox(box.closest('.modal-bg'));
@@ -4833,6 +4836,14 @@ async function pollApprovals() {
 setInterval(pollApprovals, 60000);
 // When the app becomes visible again, do one immediate poll so returning users get fresh data without waiting for the next tick.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.inApp && S.pin_hash) { try { pollApprovals(); } catch(e){} try { checkMyRequests(); } catch(e){} } });
+/* v87: the manager now decides every price request, a cost too — but this shared cashier app never holds costs: a request with a cost comes
+   without its numbers and is decided in the manager's app, never blindly here. */
+const aprHasCost = a => a.kind === 'price' && !!(aprPayload(a).changes || {}).cost_price;
+function aprNoCost(a) {
+  if (!aprHasCost(a)) return a;
+  const pl = aprPayload(a); pl.changes.cost_price = { from: null, to: null, hidden: true };
+  return Object.assign({}, a, { payload: JSON.stringify(pl), summary: String(pl.product_name || '') });
+}
 function aprPayload(a) { try { return typeof a.payload === 'string' ? JSON.parse(a.payload || '{}') : (a.payload || {}); } catch (e) { return {}; } }
 function aprBodyHTML(a) {
   const kind = a.kind || 'credit', pl = aprPayload(a);
@@ -4934,10 +4945,10 @@ function openInbox() {
 }
 /** Cards are updated in place: a poll answer never replaces a card the manager is typing a note in (focus and text stay). */
 function aprCardHTML(a) {
-  const can = a.can_decide !== false && (a.kind !== 'kesepakatan' || a.approver_role === S.role);
+  const cost = aprHasCost(a), can = !cost && a.can_decide !== false && (a.kind !== 'kesepakatan' || a.approver_role === S.role);
   return `<div class="card pad apr-card" data-req="${esc(a.request_id)}" data-kind="${esc(a.kind || 'credit')}">${aprBodyHTML(a)}
       <input class="input" data-note placeholder="${esc(t('apr.note_ph'))}" aria-label="${esc(t('apr.note_ph'))}" ${can ? '' : 'disabled'}>
-      <div class="row" style="margin-top:10px;justify-content:flex-end">${can ? '' : `<span class="badge warn grow" data-owner-only>${ic('lock')} ${esc(t(a.kind === 'kesepakatan' && a.approver_role === 'manager' ? 'agree.manager_only' : a.kind === 'void' && a.approver_role !== 'owner' && !voidOldHTML(a, aprPayload(a)) && String(a.cashier).toLowerCase() === String(S.user).toLowerCase() ? 'apr.own_req' : 'apr.owner_only'))}</span>`}
+      <div class="row" style="margin-top:10px;justify-content:flex-end">${can ? '' : `<span class="badge warn grow" data-owner-only>${ic('lock')} ${esc(t(cost ? 'apr.in_mgr_app' : a.kind === 'kesepakatan' && a.approver_role === 'manager' ? 'agree.manager_only' : a.kind === 'void' && a.approver_role !== 'owner' && !voidOldHTML(a, aprPayload(a)) && String(a.cashier).toLowerCase() === String(S.user).toLowerCase() ? 'apr.own_req' : 'apr.owner_only'))}</span>`}
         <button class="btn danger" data-act="apr-decide" data-d="rejected" data-id="${esc(a.request_id)}" ${can ? '' : 'disabled'}>${esc(t('apr.reject'))}</button><button class="btn primary" data-act="apr-decide" data-d="approved" data-id="${esc(a.request_id)}" ${can ? '' : 'disabled'}>${esc(t(a.kind === 'kesepakatan' ? 'agree.confirm' : 'apr.approve'))}</button></div></div>`;
 }
 function drawInbox(el) {
@@ -4964,6 +4975,7 @@ async function decideApproval(id, decision, btn) {
     if (ap.kind === 'product_new' && decision === 'approved' && card) data.prices = newProdPrices(card);
     if (ap.kind === 'repack' && decision === 'approved' && card) Object.assign(data, repackCardQty(card)); // v38: the quantities as corrected on the card
     const r = await api('decide_approval', data);
+    AP.from = AP.n + 1;
     AP.list = AP.list.filter(a => a.request_id !== id); AP.count = AP.list.length;
     updateApprovalBadge();
     const box = $('#apr-inbox'); if (box) drawInbox(box.closest('.modal-bg'));
@@ -5193,7 +5205,7 @@ const I18N = {
     'apr.timeout': 'Belum ada jawaban.', 'apr.wait_again': 'Tunggu lagi', 'apr.approved_by': 'Disetujui oleh {name} — menyimpan…', 'apr.rejected_by': 'Ditolak oleh {name}',
     'apr.used': 'Persetujuan sudah dipakai', 'apr.back_to_cart': 'Kembali ke keranjang', 'apr.retrying': 'Koneksi putus, mencoba lagi…', 'apr.need_online': 'Perlu koneksi internet untuk persetujuan',
     'apr.inbox': 'Persetujuan', 'apr.inbox_s': 'Hutang, pembatalan nota, ubah harga', 'apr.new_toast': 'Permintaan baru dari {cashier}', 'apr.kind_void': 'Batalkan nota {inv}',
-    'apr.kind_price': 'Ubah harga: {name}', 'apr.kind_credit': 'Penjualan hutang', 'apr.cost_hidden': 'Ada perubahan harga modal (hanya tampil di aplikasi pemilik).',
+    'apr.kind_price': 'Ubah harga: {name}', 'apr.kind_credit': 'Penjualan hutang', 'apr.cost_hidden': 'Ada perubahan harga modal: angkanya hanya tampil di aplikasi manajer / pemilik.', 'apr.in_mgr_app': 'Putuskan di aplikasi manajer (Khair Mart)',
     'void.old_badge': 'Nota lama ({date}) — hanya pemilik yang menyetujui', 'apr.own_req': 'Permintaan Anda — diputuskan orang lain',
     'apr.note_ph': 'Catatan (opsional)', 'apr.owner_only': 'Hanya pemilik', 'apr.reject': 'Tolak', 'apr.approve': 'Setujui', 'apr.none': 'Tidak ada permintaan',
     'apr.done_ok': '{id} disetujui', 'apr.done_rej': '{id} ditolak',
@@ -5236,8 +5248,8 @@ const I18N = {
     'scan.close_first': 'Selesaikan jendela yang terbuka dulu, lalu pindai lagi', 'scan.where': 'Pindai di layar Jual, Barang masuk atau Stok opname', 'pu.scan_nf': 'Barcode {code} belum ada di aplikasi — pilih barangnya atau "Produk baru"',
     'more.amount_exceeds': 'Melebihi hutang', 'more.paid_ok': 'Diterima {amount}. Sisa hutang {rest}',
     'void.hint': 'Pilih nota hari ini yang mau dibatalkan. Manajer atau akuntan menyetujui (pemilik diberi tahu).', 'void.confirm': 'Minta pembatalan nota {inv}?', 'void.send': 'Kirim permintaan', 'void.sent': 'Permintaan {id} terkirim ke manajer / akuntan',
-    'price.now': 'Sekarang', 'price.retail': 'Harga eceran baru', 'price.wholesale': 'Harga grosir baru', 'price.reason_ph': 'mis. harga supplier naik', 'price.hint_kasir': 'Perubahan harga dikirim ke manajer & akuntan; pemilik diberi tahu.',
-    'price.hint_mgr': 'Harga langsung berubah dan tercatat.', 'price.send': 'Kirim permintaan', 'price.nothing': 'Tidak ada harga yang berubah', 'price.applied': 'Harga diperbarui',
+    'price.now': 'Sekarang', 'price.retail': 'Harga eceran baru', 'price.wholesale': 'Harga grosir baru', 'price.reason_ph': 'mis. harga supplier naik', 'price.hint_kasir': 'Perubahan harga dikirim ke manajer untuk disetujui; pemilik mendapat salinannya.',
+    'price.hint_mgr': 'Harga langsung berubah dan tercatat; pemilik otomatis diberi tahu.', 'price.owner_told': 'Harga diperbarui — perubahan ini sudah dikirim ke pemilik', 'price.send': 'Kirim permintaan', 'price.nothing': 'Tidak ada harga yang berubah', 'price.applied': 'Harga diperbarui',
     'price.pending': 'Menunggu persetujuan', 'price.old': 'Lama', 'price.new': 'Baru', 'price.f_retail_price': 'Eceran', 'price.f_wholesale_price': 'Grosir',
     'req.credit': 'Hutang {name} {amount}', 'req.void': 'Batal nota {inv}', 'req.price': 'Harga {name}', 'req.toast_ok': '{label}: disetujui {name}', 'req.toast_rej': '{label}: ditolak {name}',
     'req.st_pending': 'Menunggu', 'req.st_approved': 'Disetujui', 'req.st_used': 'Dipakai', 'req.st_auto': 'Langsung', 'req.st_rejected': 'Ditolak', 'req.st_gone': 'Tidak ada',
@@ -5315,7 +5327,7 @@ const I18N = {
     'apr.timeout': 'لا يوجد رد بعد.', 'apr.wait_again': 'انتظر مجددًا', 'apr.approved_by': 'وافق {name} — جارٍ الحفظ…', 'apr.rejected_by': 'رفض {name}',
     'apr.used': 'استُخدمت الموافقة', 'apr.back_to_cart': 'العودة إلى السلة', 'apr.retrying': 'انقطع الاتصال، إعادة المحاولة…', 'apr.need_online': 'الموافقة تحتاج اتصالًا بالإنترنت',
     'apr.inbox': 'الموافقات', 'apr.inbox_s': 'دَين، إلغاء فاتورة، تغيير سعر', 'apr.new_toast': 'طلب جديد من {cashier}', 'apr.kind_void': 'إلغاء الفاتورة {inv}',
-    'apr.kind_price': 'تغيير سعر: {name}', 'apr.kind_credit': 'بيع بالدَّين', 'apr.cost_hidden': 'يوجد تغيير في سعر التكلفة (يظهر في تطبيق المالك فقط).',
+    'apr.kind_price': 'تغيير سعر: {name}', 'apr.kind_credit': 'بيع بالدَّين', 'apr.cost_hidden': 'يوجد تغيير في سعر التكلفة: تظهر أرقامه في تطبيق المدير / المالك فقط.', 'apr.in_mgr_app': 'القرار من تطبيق المدير (الخير مارت)',
     'void.old_badge': 'فاتورة قديمة ({date}) — لا يوافق عليها إلا المالك', 'apr.own_req': 'طلبك — يقرّره شخص آخر',
     'apr.note_ph': 'ملاحظة (اختياري)', 'apr.owner_only': 'المالك فقط', 'apr.reject': 'رفض', 'apr.approve': 'موافقة', 'apr.none': 'لا توجد طلبات',
     'apr.done_ok': 'تمت الموافقة على {id}', 'apr.done_rej': 'رُفض {id}',
@@ -5358,8 +5370,8 @@ const I18N = {
     'scan.close_first': 'أكمل النافذة المفتوحة أولًا ثم امسح مرة أخرى', 'scan.where': 'امسح في شاشة البيع أو البضاعة الواردة أو جرد المخزون', 'pu.scan_nf': 'الباركود {code} غير موجود في التطبيق — اختر الصنف أو «صنف جديد»',
     'more.amount_exceeds': 'أكبر من الدَّين', 'more.paid_ok': 'استُلم {amount}. المتبقي {rest}',
     'void.hint': 'اختر فاتورة اليوم المراد إلغاؤها. يوافق المدير أو المحاسب (ويُبلَّغ المالك).', 'void.confirm': 'طلب إلغاء الفاتورة {inv}؟', 'void.send': 'إرسال الطلب', 'void.sent': 'أُرسل الطلب {id} إلى المدير / المحاسب',
-    'price.now': 'الحالي', 'price.retail': 'سعر التجزئة الجديد', 'price.wholesale': 'سعر الجملة الجديد', 'price.reason_ph': 'مثل: ارتفاع سعر المورد', 'price.hint_kasir': 'طلب تغيير السعر يُرسَل إلى المدير والمحاسب، ويُبلَّغ المالك.',
-    'price.hint_mgr': 'يتغير السعر فورًا ويُسجَّل.', 'price.send': 'إرسال الطلب', 'price.nothing': 'لم يتغير أي سعر', 'price.applied': 'تم تحديث السعر',
+    'price.now': 'الحالي', 'price.retail': 'سعر التجزئة الجديد', 'price.wholesale': 'سعر الجملة الجديد', 'price.reason_ph': 'مثل: ارتفاع سعر المورد', 'price.hint_kasir': 'يُرسل طلب تغيير السعر إلى المدير للموافقة، وتصل المالكَ نسخة منه.',
+    'price.hint_mgr': 'يتغير السعر فورًا ويُسجَّل، ويصل المالكَ إشعار تلقائيًا.', 'price.owner_told': 'تم تغيير السعر — أُرسل هذا التعديل إلى المالك', 'price.send': 'إرسال الطلب', 'price.nothing': 'لم يتغير أي سعر', 'price.applied': 'تم تحديث السعر',
     'price.pending': 'بانتظار الموافقة', 'price.old': 'القديم', 'price.new': 'الجديد', 'price.f_retail_price': 'تجزئة', 'price.f_wholesale_price': 'جملة',
     'req.credit': 'دَين {name} {amount}', 'req.void': 'إلغاء {inv}', 'req.price': 'سعر {name}', 'req.toast_ok': '{label}: وافق {name}', 'req.toast_rej': '{label}: رفض {name}',
     'req.st_pending': 'بالانتظار', 'req.st_approved': 'موافق عليه', 'req.st_used': 'مستخدم', 'req.st_auto': 'مباشر', 'req.st_rejected': 'مرفوض', 'req.st_gone': 'غير موجود',

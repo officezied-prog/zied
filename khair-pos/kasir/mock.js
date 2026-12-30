@@ -705,7 +705,7 @@ const MockServer = (() => {
   // a void of an EARLIER day's sale only the owner (owner 2026-10-11: "إصلاح فاتورة قديمة لا يتم إلا بموافقتي الشخصية").
   function voidSaleDate(a) { const pl = parseObj(a.payload); if (isYmd(pl.sale_date)) return pl.sale_date; const m = /(\d{4}-\d{2}-\d{2})/.exec(str(a.summary)); return m ? m[1] : ''; }
   function isOldVoid(a) { return !!a && a.kind === 'void' && (!voidSaleDate(a) || voidSaleDate(a) < jktDate()); }
-  function canDecideAp(role, a) { return role === 'owner' || (a.approver_role !== 'owner' && !isOldVoid(a) && (a.approver_role === 'mgr_akuntan' ? (role === 'manager' || role === 'akuntan') : role === 'manager')); }
+  function canDecideAp(role, a) { if (a && a.kind === 'price') return role === 'owner' || role === 'manager'; /* v87 */ return role === 'owner' || (a.approver_role !== 'owner' && !isOldVoid(a) && (a.approver_role === 'mgr_akuntan' ? (role === 'manager' || role === 'akuntan') : role === 'manager')); }
   const qtyOnly = c => { const x = Object.assign({}, c); ['cost_price', 'from_total', 'to_total', 'd_total'].forEach(f => { delete x[f]; }); return x; };
   /* v16 warehouse (gudang) and shelf (toko): stock = total, shop_stock = on the shelf; a product without shop_stock counts all
      its stock as on the shelf. Only sales, voids and move_stock set the shelf (shopSet); every other change of a product row
@@ -1441,18 +1441,20 @@ const MockServer = (() => {
         for (const f of ['retail_price', 'wholesale_price', 'cost_price']) if (data[f] !== undefined && data[f] !== null && data[f] !== '' && int(data[f]) !== int(p[f])) { if (int(data[f]) < 0) throw E('INVALID', f); changes[f] = { from: int(p[f]), to: int(data[f]) }; }
         if (!Object.keys(changes).length) throw E('INVALID', 'No price change');
         const reason = String(data.reason || '').trim();
-        const direct = u.role === 'owner' || (u.role === 'manager' && !changes.cost_price);
+        const direct = u.role === 'owner' || u.role === 'manager'; // v87: every price is the manager's; the owner gets a copy
         const payload = JSON.stringify({ changes, product_name: p.name, reason });
-        const fields = { kind: 'price', ref: p.id, approver_role: changes.cost_price ? 'owner' : 'manager', customer_id: null, customer_name: '', total: 0, debt_amount: 0, summary: p.name, payload };
+        const fields = { kind: 'price', ref: p.id, approver_role: 'manager', customer_id: null, customer_name: '', total: 0, debt_amount: 0, summary: p.name, payload };
         const psum = 'Ubah harga ' + str(p.name) + ': ' + Object.keys(changes).map(f => f + ' ' + changes[f].from + '→' + changes[f].to).join(', ');
         if (direct) {
           for (const [f, ch] of Object.entries(changes)) p[f] = ch.to;
           newApproval(db, u, Object.assign(fields, { status: 'auto', decided_by: u.name, decided_at: jktISO() }));
           logAct(db, u, 'harga', psum + (reason ? ' | ' + reason : ''), String(p.id), 0, 'warn');
-          return { applied: true, product: p };
+          if (u.role !== 'owner') ownerNotice(db, u, psum + ' | diubah oleh manajer ' + u.name + (reason ? ' | alasan: ' + reason : ''), 'warn');
+          return { applied: true, owner_told: u.role !== 'owner', product: p };
         }
         const approval = newApproval(db, u, fields);
         logAct(db, u, 'minta_harga', 'Minta ' + psum + (reason ? ' | ' + reason : ''), String(p.id), 0, 'info');
+        ownerNotice(db, u, 'Permintaan ubah harga oleh ' + u.name + ' — ' + psum + (reason ? ' | alasan: ' + reason : '') + ' — menunggu persetujuan manajer', 'info'); // v87
         return { applied: false, request_id: approval.request_id, approval: approvalOut(approval, u.role) };
       }
       case 'open_shift': {

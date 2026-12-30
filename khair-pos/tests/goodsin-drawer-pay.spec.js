@@ -4,7 +4,7 @@
 // confirmation: a note paid in full that way is confirmed "Sudah dibayar" (no second payment, no "tempo"); a delivery fee does not pay the goods.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { SHOTS, jktToday, login, getDb, nav, editDb, openApp, asUser } = require('./helpers');
+const { SHOTS, jktToday, login, getDb, nav, editDb, openApp, asUser, scrollTo } = require('./helpers');
 
 const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==';
 
@@ -90,7 +90,7 @@ test('the manager sees "Tunai dari laci" (with its photo); a note paid in full f
   await page.setViewportSize({ width: 375, height: 800 });
   await expect(page.locator(`#pu-hist tr[data-no="${b}"] [data-dp="ongkir"]`)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-  await page.locator(`#pu-hist tr[data-no="${a}"] [data-dp="barang"]`).scrollIntoViewIfNeeded();
+  await scrollTo(page.locator(`#pu-hist tr[data-no="${a}"] [data-dp="barang"]`));
   await page.evaluate(() => document.querySelectorAll('#toasts .toast').forEach(x => x.remove()));
   await page.screenshot({ path: path.join(SHOTS, 'phone-v68-goodsin-history-ar.png') });
 });

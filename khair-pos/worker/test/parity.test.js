@@ -224,28 +224,29 @@ test('v29 #6 void: a plain cashier cannot decide the request', async () => {
   assert.equal(rd.error, 'FORBIDDEN');
 });
 
-test('v29 #7 price: cashier request routes to mgr_akuntan; accountant approves and the price changes', async () => {
+test('v87 price (was v29 #7): a cashier\'s request goes to the manager, no longer to the accountant; she approves and the price changes', async () => {
   const db = seedAk();
   const a = sqliteAdapter(db);
   const r = await handleRequest(a, base('change_price', 'Siti', '1111', { product_id: 2, retail_price: 27000, reason: 'naik' }), {}, KEY);
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.equal(r.applied, false);
   const ap = a.all("SELECT * FROM pos_approvals WHERE kind = 'price' AND status = 'pending'", [])[0];
-  assert.equal(ap.approver_role, 'mgr_akuntan');
-  const rd = await handleRequest(a, base('decide_approval', 'Aqil', '4444', { request_id: ap.request_id, decision: 'approved' }), {}, KEY);
+  assert.equal(ap.approver_role, 'manager');
+  assert.equal((await handleRequest(a, base('decide_approval', 'Aqil', '4444', { request_id: ap.request_id, decision: 'approved' }), {}, KEY)).ok, false);
+  const rd = await handleRequest(a, base('decide_approval', 'Jihan', '2222', { request_id: ap.request_id, decision: 'approved' }), {}, KEY);
   assert.equal(rd.ok, true, JSON.stringify(rd));
   assert.equal(a.all('SELECT retail_price FROM pos_products WHERE id = 2', [])[0].retail_price, 27000);
 });
 
-test('v29 #7 price: a cost-price change still needs the owner (the accountant may not decide it)', async () => {
+test('v29 #7 price: while the owner hides the costs, a cost-price change still needs him (neither the accountant nor the manager decides it)', async () => {
   const db = seedAk();
+  insert(db, 'pos_settings', { id: 900, skey: 'akuntan_sees_cost', svalue: 'false' });
   const a = sqliteAdapter(db);
   const r = await handleRequest(a, base('change_price', 'Jihan', '2222', { product_id: 2, cost_price: 21000, reason: 'x' }), {}, KEY);
   assert.equal(r.applied, false, JSON.stringify(r));
   const ap = a.all("SELECT * FROM pos_approvals WHERE kind = 'price' AND status = 'pending'", [])[0];
   assert.equal(ap.approver_role, 'owner');
-  const rd = await handleRequest(a, base('decide_approval', 'Aqil', '4444', { request_id: ap.request_id, decision: 'approved' }), {}, KEY);
-  assert.equal(rd.ok, false);
+  for (const [u, p] of [['Aqil', '4444'], ['Jihan', '2222']]) assert.equal((await handleRequest(a, base('decide_approval', u, p, { request_id: ap.request_id, decision: 'approved' }), {}, KEY)).ok, false, u);
 });
 
 test('v29 #5 member: accountant registration needs manager approval, then the member is created', async () => {

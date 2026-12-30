@@ -53,14 +53,14 @@ test('price change, goods-in and a correction REQUEST by the manager reach the o
   await page.selectOption('#act-user', 'Jihan');
   const db = await getDb(page);
   const T = db.activity.slice(-1)[0].act_date, from = new Date(Date.parse(T) - 6 * 86400000).toISOString().slice(0, 10);
-  await expect(page.locator('#act-list .act-row')).toHaveCount(db.activity.filter(a => a.user === 'Jihan' && a.act_date >= from && a.act_date <= T).length);
+  await expect(page.locator('#act-list .act-row')).toHaveCount(db.activity.filter(a => a.user === 'Jihan' && !/"k":"price"/.test(a.detail || '') /* v87: the owner's copy of a price change is on Beranda, not twice here */ && a.act_date >= from && a.act_date <= T).length);
   await page.fill('#act-q', pu.purchase_no);
   await expect(page.locator('#act-list .act-row')).toHaveCount(2);
   // range: today only
   await page.fill('#act-q', '');
   await page.selectOption('#act-user', '');
   await page.click('#act-presets [data-p="today"]');
-  await expect(page.locator('#act-list .act-row')).toHaveCount(db.activity.filter(a => a.act_date === T).length);
+  await expect(page.locator('#act-list .act-row')).toHaveCount(db.activity.filter(a => a.act_date === T && !/"k":"price"/.test(a.detail || '')).length);
   // the manager does not see the log
   expect((await asUser(page, 'Jihan', '2222', 'list_activity', { from: T, to: T })).error).toBe('FORBIDDEN');
   expect((await asUser(page, 'Jihan', '2222', 'bootstrap')).activity_recent).toEqual([]);

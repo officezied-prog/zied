@@ -171,4 +171,10 @@ async function pick(page, id, text, value) {
   await page.locator(`#${id}-list [data-pick="${value}"]`).click();
   await expect(page.locator('#' + id)).toHaveAttribute('data-value', String(value));
 }
-module.exports = { pick, staffSession, switchUser, pickCarrier, CARRIER, rp, pct, sha, SHOTS, jktToday, openApp, enterKey, typePin, login, getDb, productByName, nav, addBySearch, confirmQty, checkoutSkip, closeModals, photoFile, asUser, loginKasirRedirect, editDb, blockMapNetwork, blockLiveBackend };
+/** Scrolls to an element. The fresh data after a login (or a second answer) may redraw the screen meanwhile and replace it;
+ *  Playwright's own scrollIntoViewIfNeeded then fails instead of looking for the new one. */
+const scrollTo = loc => expect(() => loc.scrollIntoViewIfNeeded({ timeout: 2000 })).toPass({ timeout: 10000 });
+/** The fresh data after the login has come and is on the screen; nothing else is on its way. */
+const settled = page => page.waitForFunction(() => bootApplied > 0 && !API_PENDING.size);
+
+module.exports = { scrollTo, settled, pick, staffSession, switchUser, pickCarrier, CARRIER, rp, pct, sha, SHOTS, jktToday, openApp, enterKey, typePin, login, getDb, productByName, nav, addBySearch, confirmQty, checkoutSkip, closeModals, photoFile, asUser, loginKasirRedirect, editDb, blockMapNetwork, blockLiveBackend };
