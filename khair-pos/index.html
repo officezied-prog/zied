@@ -12559,6 +12559,7 @@ Object.assign(I18N.ar, {
    amounts per line before an invoice discount. The file is made on the device (shared/xlsx.js); no server change. */
 const XL_GROUPS = ['barang', 'stok', 'harga', 'jual'];
 const xlMoney = v => int(v) > 0 ? int(v) : ''; // a price that was never entered is an empty cell, not a free product
+const xlValue = p => Math.round(Math.max(0, num(p.stock)) * int(p.cost_price)); // as Keuangan counts it: oversold stock (below 0) is worth 0
 const XL_COLS = [
   { id: 'name', g: '', kind: 'text', width: 42, val: p => p.name }, // always there
   { id: 'sku', g: 'barang', kind: 'text', width: 18, val: p => p.sku || '' },
@@ -12572,7 +12573,7 @@ const XL_COLS = [
   { id: 'retail', g: 'harga', kind: 'money', width: 15, val: p => xlMoney(p.retail_price) },
   { id: 'whole', g: 'harga', kind: 'money', width: 15, val: p => xlMoney(p.wholesale_price) },
   { id: 'cost', g: 'harga', kind: 'money', width: 15, can: () => canSeeCost(), val: p => xlMoney(p.cost_price) },
-  { id: 'vcost', g: 'harga', kind: 'money', width: 19, can: () => canSeeCost(), val: p => int(p.cost_price) > 0 ? Math.round(num(p.stock) * int(p.cost_price)) : '' },
+  { id: 'vcost', g: 'harga', kind: 'money', width: 19, can: () => canSeeCost(), val: p => int(p.cost_price) > 0 ? xlValue(p) : '' },
   { id: 'margin', g: 'harga', kind: 'pct', width: 11, can: () => canSeeMargin() && canSeeCost(), val: p => int(p.cost_price) > 0 && int(p.retail_price) > 0 ? Math.round((int(p.retail_price) - int(p.cost_price)) / int(p.retail_price) * 1000) / 10 : '' },
   { id: 'sold', g: 'jual', kind: 'qty', width: 16, val: (p, s) => s ? s.qty : 0 },
   { id: 'omzet', g: 'jual', kind: 'money', width: 18, val: (p, s) => s ? s.omzet : 0 },
@@ -12686,7 +12687,7 @@ async function xlGo() {
     if (sold) info.push([t('xl.period'), xlPeriod()], [t('xl.i_note'), t('xl.i_sold')]);
     if (cols.some(c => c.id === 'cost' || c.id === 'vcost')) {
       info.push([t('xl.i_nocost'), fmtNum(list.filter(p => !(int(p.cost_price) > 0)).length)]);
-      if (cols.some(c => c.id === 'vcost')) info.push([t('xl.i_vcost'), fmtRp(sum(list, p => int(p.cost_price) > 0 ? Math.round(num(p.stock) * int(p.cost_price)) : 0))]);
+      if (cols.some(c => c.id === 'vcost')) info.push([t('xl.i_vcost'), fmtRp(sum(list, xlValue))]);
     }
     const rtl = S.lang === 'ar';
     KXlsx.save(`khair-mart-stok-${today()}.xlsx`, await KXlsx.make([

@@ -132,7 +132,8 @@ test('without internet: the last stock of this device, said in the file; never s
   await H.nav(page, 'products');
   await page.click('#xl-open');
   await page.click('#xl-presets [data-p="lastmonth"]');
-  await page.evaluate(() => localStorage.setItem('kmock.offline', '1'));
+  // nothing read before is at hand (Beranda reads the year's sales by itself; a copy under two minutes old is used as it is)
+  await page.evaluate(() => { localStorage.setItem('kmock.offline', '1'); gdInvalidate(); Object.keys(salesCache).forEach(k => delete salesCache[k]); });
   let files = 0; page.on('download', () => files++);
   await page.click('#xl-go');
   await expect(page.locator('#xl-err')).toContainText('Data penjualan tidak bisa dibaca');
