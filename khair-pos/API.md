@@ -897,3 +897,10 @@ Worker (activity line by "Sistem", kind `kas`).
   lock runs (the guesser's count keeps growing). The owner's `clear_tamper` and a new PIN (`save_user`) clear both; `bootstrap.users[].locked`
   (owner) is true for either lock, and the owner app shows "Buka kunci" for it.
 - Bodies over 12 MB are refused before they are read (`413`, `{ ok: false, error: 'INVALID' }`); the largest photo is 8 MB.
+
+## Ekspor ke Excel (v85, 2026-12-30)
+
+No new action: the owner app builds the file on the device (`shared/xlsx.js`, `KXlsx.make` → a real `.xlsx`) from `bootstrap` (asked
+again just before the file is made, so the quantities are the server's) and, when "Jumlah terjual" is ticked, one `get_sales` of the
+chosen period (≤ 365 days). What an account may see is decided by those two answers as before: no `cost_price` for a role the owner's cost
+setting excludes, no profit for anybody but the owner.
