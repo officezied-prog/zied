@@ -145,6 +145,7 @@
 <script src="shared/bank-slip.js"></script>
 <script src="shared/printer.js"></script>
 <script src="shared/scan-wedge.js"></script>
+<script src="shared/xlsx.js"></script>
 <script src="shared/install-btn.js" data-host="#login:not([hidden]) .login-card"></script>
 <script src="shared/app-update.js"></script>
 <script src="shared/pin-guard.js"></script>
@@ -161,7 +162,7 @@ CONFIG.PHOTO_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khai
 CONFIG.FIELD_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-field';
 CONFIG.ATT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-att';
 CONFIG.CHAT_URL = 'https://khair-mart-jumla.officezied.workers.dev/webhook/khair-chat';
-const APP_VERSION = '3.10.0';
+const APP_VERSION = '3.11.0';
 // ?demo=1 = demo data (like ?mock=1) with an open login: tap a name, no store key or PIN. &u=Name logs that person in directly.
 const DEMO = /[?&]demo=1\b/.test(location.search);
 const MOCK = DEMO || /[?&]mock=1\b/.test(location.search);
@@ -474,7 +475,7 @@ const isAudit = () => S.role === 'akuntan';
 const canAudit = () => isApprover() || isAudit();
 // v36 (owner 2026-10-11: "the visits table … a copy for the manager, the accountant and the owner"): + the field page, read-only
 const AUDIT_VIEWS = ['reports', 'finance', 'gudang', 'history', 'purchases', 'products', 'customers', 'suppliers', 'retur', 'bank', 'cold', 'koreksi', 'invchg', 'approvals', 'shoplist', 'field', 'settings'];
-const AUDIT_ACTS = /^(go|nav-more|lock|logout-store|modal-close|refresh-data|toggle-lang|set-lang|login-.*|pin-.*|pc-.*|hist-.*|rep-.*|rp-.*|yr-.*|dr-.*|cust-open|cust-statement|cust-vcf|sp-open|sp-refresh|bk-csv|rc-print|printer-open|scanner-open|pu-confirm|rc-copy|rc-invoice|rc-sj|pu-doc|photo-zoom|photo-view|rt-tab|act-.*|outbox-open|bell|kas-refresh|apr-refresh|apr-decide|prod-new|field-rep|field-refresh|lead-photos|fd-.*|nt-.*|sd-new|sd-edit|bk-tab|bt-.*|fin-.*|gd-tab|gd-refresh|pk-.*|au-send|au-pdf|hm-open)$/; // v81: hm-open — the cost list (only when the owner lets her see costs); v79: au-send / au-pdf — the accountant sends the Audit harian too; v36: apr-decide — the accountant decides the shared manager-or-accountant requests (the server checks each one)
+const AUDIT_ACTS = /^(go|nav-more|lock|logout-store|modal-close|refresh-data|toggle-lang|set-lang|login-.*|pin-.*|pc-.*|hist-.*|rep-.*|rp-.*|yr-.*|dr-.*|cust-open|cust-statement|cust-vcf|sp-open|sp-refresh|bk-csv|rc-print|printer-open|scanner-open|pu-confirm|rc-copy|rc-invoice|rc-sj|pu-doc|photo-zoom|photo-view|rt-tab|act-.*|outbox-open|bell|kas-refresh|apr-refresh|apr-decide|prod-new|field-rep|field-refresh|lead-photos|fd-.*|nt-.*|sd-new|sd-edit|bk-tab|bt-.*|fin-.*|gd-tab|gd-refresh|pk-.*|au-send|au-pdf|hm-open|xl-.*)$/; // v85: xl-* — the Excel export; v81: hm-open — the cost list (only when the owner lets her see costs); v79: au-send / au-pdf — the accountant sends the Audit harian too; v36: apr-decide — the accountant decides the shared manager-or-accountant requests (the server checks each one)
 const prodById = id => S.products.find(p => p.id == id);
 const custById = id => id == null || id === '' ? null : S.customers.find(c => c.id == id);
 const settings = () => Object.assign({}, DEFAULT_SETTINGS, S.settings || {});
@@ -3969,7 +3970,7 @@ RENDER.products = function () {
   const own = isOwner();
   const v = $('#view-products');
   v.innerHTML = `<div class="view-head"><h1>${esc(t('nav.products'))}</h1>
-      ${canSeeCost() ? `<button class="btn" data-act="hm-open" id="hm-open">${ic('list')} ${esc(t('hm.btn'))}</button>` : ''}${own ? `<button class="btn" data-act="import-csv">${ic('upload')} ${esc(t('imp.button'))}</button>` : ''}${canAudit() ? `<button class="btn primary" data-act="prod-new">${ic('plus')} ${esc(t('prod.new'))}</button>` : ''}</div>
+      ${canSeeCost() ? `<button class="btn" data-act="hm-open" id="hm-open">${ic('list')} ${esc(t('hm.btn'))}</button>` : ''}${canAudit() ? `<button class="btn" data-act="xl-open" id="xl-open">${ic('download')} ${esc(t('xl.btn'))}</button>` : ''}${own ? `<button class="btn" data-act="import-csv">${ic('upload')} ${esc(t('imp.button'))}</button>` : ''}${canAudit() ? `<button class="btn primary" data-act="prod-new">${ic('plus')} ${esc(t('prod.new'))}</button>` : ''}</div>
     <div class="toolbar">
       <input class="input" id="pr-q" type="search" placeholder="${esc(t('prod.search_ph'))}" value="${esc(PR.q)}" aria-label="${esc(t('prod.search_ph'))}">
       <select class="input" id="pr-cat" aria-label="${esc(t('category'))}"><option value="">${esc(t('all_categories'))}</option>${categories().map(c => `<option ${PR.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
@@ -4041,15 +4042,21 @@ async function openCostList() {
   const el = openModal({ title: t('hm.title'), id: 'hm-modal', cls: 'wide', body: `<p class="small muted" style="margin-top:0">${esc(t('hm.hint'))}</p>
     <div class="toolbar"><input class="input" id="hm-q" type="search" placeholder="${esc(t('prod.search_ph'))}" aria-label="${esc(t('prod.search_ph'))}" value="${esc(HMC.q)}">
       <label class="check" style="min-height:0"><input type="checkbox" id="hm-zero" ${HMC.zero ? 'checked' : ''}> ${esc(t('hm.only_zero'))}</label>
-      <button class="btn sm" id="hm-csv">${ic('download')} CSV</button></div>
+      <button class="btn sm" id="hm-xl">${ic('download')} Excel</button></div>
     <p class="small muted" id="hm-sum"></p><div id="hm-list"></div>`, foot: `<button class="btn primary" data-act="modal-close">${esc(t('close'))}</button>` });
   const q = $('#hm-q', el); q.addEventListener('input', debounce(() => { HMC.q = q.value; drawCostList(); }, 120));
   $('#hm-zero', el).onchange = e => { HMC.zero = e.target.checked; drawCostList(); };
-  $('#hm-csv', el).onclick = () => {
+  // v85 (staff 2026-12-30: «i transfer data … to excel, not mention qty actual stock»; their barcodes read "2,26E+12"): a real Excel
+  // file with the stock (total, shelf, warehouse) and its value beside the cost; a product without a cost keeps an empty cell, not 0
+  $('#hm-xl', el).onclick = async () => {
     const rows = hmRows(), own = canSeeMargin(); if (!rows.length) { toast(t('no_data'), 'warn'); return; }
-    gdCsvSave(`harga-modal-${today()}.csv`, [['sku', 'produk', 'satuan', 'harga_modal', 'masuk_terakhir_tanggal', 'masuk_terakhir_pemasok', 'masuk_terakhir_harga', 'harga_eceran'].concat(own ? ['margin_persen'] : []).join(';')]
-      .concat(rows.map(r => [csvCell(r.p.sku || ''), csvCell(r.p.name), csvCell(r.p.unit || ''), csvCell(r.cost), csvCell(r.lp ? r.lp.purchase_date : ''), csvCell(r.lp ? r.lp.supplier || '' : ''), csvCell(r.lp ? r.lp.cost_price : ''), csvCell(r.sell)]
-        .concat(own ? [csvCell(r.margin === null ? '' : String(Math.round(r.margin * 10) / 10).replace('.', ','))] : []).join(';'))));
+    const cols = ['sku', 'name', 'unit', 'stock', 'shelf', 'wh', 'cost', 'vcost'].map(xlCol)
+      .concat([{ head: t('xl.c_last_date'), kind: 'text', width: 14 }, { head: t('xl.c_last_sup'), kind: 'text', width: 24 }, { head: t('xl.c_last_price'), kind: 'money', width: 16 }], xlCol('retail'), own ? xlCol('margin') : []);
+    const val = (id, p) => XL_COLS.find(c => c.id === id).val(p);
+    try {
+      KXlsx.save(`harga-modal-${today()}.xlsx`, await KXlsx.make([{ name: t('hm.btn'), rtl: S.lang === 'ar', filter: true, cols, rows: rows.map(r => ['sku', 'name', 'unit', 'stock', 'shelf', 'wh', 'cost', 'vcost'].map(id => val(id, r.p))
+        .concat([r.lp ? fmtDate(r.lp.purchase_date) : '', r.lp ? r.lp.supplier || '' : '', r.lp ? r.lp.cost_price : '', val('retail', r.p)], own ? [val('margin', r.p)] : [])) }]));
+    } catch (e) { toast(t('xl.fail'), 'err'); }
   };
   drawCostList();
   try {
@@ -6107,7 +6114,7 @@ RENDER.cold = function () {
 RENDER.gudang = function () {
   if (!isApprover() && !isAudit()) { go('pos'); return; }
   if (!gdTabs().includes(GD.tab)) GD.tab = gdTabs()[0];
-  $('#view-gudang').innerHTML = `<div class="view-head"><h1>${esc(t('nav.gudang'))}</h1><button class="btn sm" data-act="gd-refresh">${ic('refresh')} ${esc(t('refresh'))}</button></div>
+  $('#view-gudang').innerHTML = `<div class="view-head"><h1>${esc(t('nav.gudang'))}</h1><button class="btn sm" data-act="xl-open" id="gd-xl">${ic('download')} ${esc(t('xl.btn'))}</button><button class="btn sm" data-act="gd-refresh">${ic('refresh')} ${esc(t('refresh'))}</button></div>
     <div class="chips gd-tabs" role="tablist" id="gd-tabs">${gdTabs().map(k => `<button class="chip ${GD.tab === k ? 'on' : ''}" role="tab" aria-selected="${GD.tab === k}" data-act="gd-tab" data-tab="${k}">${esc(t('gd.tab_' + k))}${k === 'opname' && GDO.lines.length ? ` <span class="gd-n">${GDO.lines.length}</span>` : ''}</button>`).join('')}</div>
     <div id="gd-body"></div>`;
   gdDraw(true);
@@ -12542,6 +12549,186 @@ Object.assign(I18N.ar, {
   'hm.no_cost': 'غير موجود', 'hm.under': 'أقل من سعر التكلفة', 'hm.no_in': 'لا بضاعة واردة خلال سنة', 'hm.only_zero': 'فقط ما ليس له سعر تكلفة',
   'hm.sum': '{n} منتج · {z} بلا سعر تكلفة',
   'hm.hint': 'سعر التكلفة = متوسط سعر الشراء من البضاعة الواردة (يتغير تلقائيًا مع كل بضاعة واردة بسعر الفاتورة). البضاعة الواردة بلا سعر لا تغيّره.'
+});
+
+/* v85 "Ekspor ke Excel" (owner 2026-12-30: «لمراقبة المخزون عند إرسال المخزون من التطبيق إلى إكسل … نحتاج الكمية. واجعل هناك خيار ماذا تريد أن
+   ترسل: نوع البضاعة، الكمية، الأثمان، الكمية المباعة خلال فترة زمنية معينة … من يستطيع هذا؟ المالك، المدير، المحاسب»): whoever exports ticks
+   the columns — the goods, the quantity, the prices, the quantity sold between two dates — and which goods; the choice is kept per account
+   on this device. The stock is read again from the server just before the file is made. The cost follows the owner's cost setting
+   (canSeeCost), the margin is the owner's (canSeeMargin). Sold = the same numbers as Gudang → "Penjualan barang": void sales left out,
+   amounts per line before an invoice discount. The file is made on the device (shared/xlsx.js); no server change. */
+const XL_GROUPS = ['barang', 'stok', 'harga', 'jual'];
+const xlMoney = v => int(v) > 0 ? int(v) : ''; // a price that was never entered is an empty cell, not a free product
+const XL_COLS = [
+  { id: 'name', g: '', kind: 'text', width: 42, val: p => p.name }, // always there
+  { id: 'sku', g: 'barang', kind: 'text', width: 18, val: p => p.sku || '' },
+  { id: 'cat', g: 'barang', kind: 'text', width: 22, val: p => p.category || '' },
+  { id: 'unit', g: 'barang', kind: 'text', width: 10, val: p => p.unit || '' },
+  { id: 'supplier', g: 'barang', kind: 'text', width: 24, val: p => p.supplier || '' },
+  { id: 'stock', g: 'stok', kind: 'qty', width: 12, val: p => roundQty(p.stock) },
+  { id: 'shelf', g: 'stok', kind: 'qty', width: 12, val: p => roundQty(shelfOf(p)) },
+  { id: 'wh', g: 'stok', kind: 'qty', width: 13, val: p => gudangOf(p) },
+  { id: 'min', g: 'stok', kind: 'qty', width: 14, val: p => roundQty(p.min_stock) },
+  { id: 'retail', g: 'harga', kind: 'money', width: 15, val: p => xlMoney(p.retail_price) },
+  { id: 'whole', g: 'harga', kind: 'money', width: 15, val: p => xlMoney(p.wholesale_price) },
+  { id: 'cost', g: 'harga', kind: 'money', width: 15, can: () => canSeeCost(), val: p => xlMoney(p.cost_price) },
+  { id: 'vcost', g: 'harga', kind: 'money', width: 19, can: () => canSeeCost(), val: p => int(p.cost_price) > 0 ? Math.round(num(p.stock) * int(p.cost_price)) : '' },
+  { id: 'margin', g: 'harga', kind: 'pct', width: 11, can: () => canSeeMargin() && canSeeCost(), val: p => int(p.cost_price) > 0 && int(p.retail_price) > 0 ? Math.round((int(p.retail_price) - int(p.cost_price)) / int(p.retail_price) * 1000) / 10 : '' },
+  { id: 'sold', g: 'jual', kind: 'qty', width: 16, val: (p, s) => s ? s.qty : 0 },
+  { id: 'omzet', g: 'jual', kind: 'money', width: 18, val: (p, s) => s ? s.omzet : 0 },
+  { id: 'inv', g: 'jual', kind: 'qty', width: 14, val: (p, s) => s ? s.inv.size : 0 }
+];
+const XL_DEF = ['sku', 'cat', 'unit', 'stock', 'shelf', 'wh', 'retail', 'cost', 'sold'], XL_WHICH = ['all', 'ada', 'low', 'habis', 'sold'];
+const xlCol = id => { const c = XL_COLS.find(x => x.id === id); return { head: t('xl.c_' + id), kind: c.kind, width: c.width }; };
+const xlAllowed = () => XL_COLS.filter(c => c.g && (!c.can || c.can()));
+let XL = null;
+const xlKey = () => String(S.user || '').toLowerCase();
+function xlLoad() {
+  const o = (store.get('xl', null) || {})[xlKey()] || {};
+  XL = { cols: new Set(Array.isArray(o.cols) ? o.cols : XL_DEF), preset: GS_PRESETS.includes(o.preset) ? o.preset : '30d', from: isYmdStr(o.from) ? o.from : '', to: isYmdStr(o.to) ? o.to : '',
+    cat: categories().includes(o.cat) ? o.cat : '', which: XL_WHICH.includes(o.which) ? o.which : 'all', inactive: o.inactive === true, busy: false };
+  xlFixRange();
+}
+function xlSave() {
+  const all = store.get('xl', null) || {};
+  all[xlKey()] = { cols: [...XL.cols], preset: XL.preset, from: XL.from, to: XL.to, cat: XL.cat, which: XL.which, inactive: XL.inactive };
+  store.set('xl', all);
+}
+/** The period: a preset, or two typed dates (the other date follows the one just typed: never before it, at most a year away). */
+function xlFixRange(edited) {
+  if (XL.preset !== 'custom' || !XL.from || !XL.to) [XL.from, XL.to] = gsRange(XL.preset === 'custom' ? '30d' : XL.preset);
+  if (XL.from > XL.to) { if (edited === 'from') XL.to = XL.from; else XL.from = XL.to; }
+  if (daysBetween(XL.from, XL.to) > 365) { if (edited === 'from') XL.to = addDays(XL.from, 365); else XL.from = addDays(XL.to, -365); toast(t('gs.max_year'), 'warn'); }
+}
+const xlCols = () => xlAllowed().filter(c => XL.cols.has(c.id));
+const xlNeedsSales = () => XL.which === 'sold' || xlCols().some(c => c.g === 'jual');
+/** Sold per product between two dates: { qty, omzet, inv }. */
+function xlSold(d, from, to) {
+  const voided = new Set(d.sales.filter(s => s.status === 'void').map(s => s.invoice_no)), m = new Map();
+  d.items.forEach(i => {
+    const sd = String(i.sale_date || '').slice(0, 10); if (sd < from || sd > to || voided.has(i.invoice_no)) return;
+    const k = String(i.product_id); let r = m.get(k); if (!r) m.set(k, r = { qty: 0, omzet: 0, inv: new Set() });
+    r.qty = roundQty(r.qty + num(i.qty)); r.omzet += int(i.line_total); r.inv.add(i.invoice_no);
+  });
+  return m;
+}
+/** The products of the file; `sold` = null while the sales are not read yet (then "sold in the period" cannot be counted). */
+function xlProducts(sold) {
+  return filterProducts('', XL.cat, { includeInactive: isOwner() && XL.inactive }).filter(p => XL.which === 'ada' ? num(p.stock) > 0 : XL.which === 'habis' ? !(num(p.stock) > 0) : XL.which === 'low' ? isLow(p) : XL.which === 'sold' ? !sold || sold.has(String(p.id)) : true);
+}
+const xlPeriod = () => XL.from === XL.to ? fmtDate(XL.from) : `${fmtDate(XL.from)} – ${fmtDate(XL.to)}`;
+function xlDraw() {
+  const m = $('#xl-modal'); if (!m) return;
+  const cols = xlAllowed();
+  $$('[data-xl-c]', m).forEach(i => { i.checked = XL.cols.has(i.dataset.xlC); });
+  $$('[data-xl-g]', m).forEach(i => { const g = cols.filter(c => c.g === i.dataset.xlG), n = g.filter(c => XL.cols.has(c.id)).length; i.checked = n === g.length; i.indeterminate = n > 0 && n < g.length; });
+  $$('#xl-presets .chip', m).forEach(c => { c.classList.toggle('on', c.dataset.p === XL.preset); c.setAttribute('aria-pressed', c.dataset.p === XL.preset); });
+  $('#xl-dates', m).hidden = XL.preset !== 'custom'; $('#xl-from', m).value = XL.from; $('#xl-to', m).value = XL.to;
+  $('#xl-period', m).hidden = !xlNeedsSales();
+  $('#xl-range', m).textContent = xlPeriod();
+  $('#xl-sum', m).textContent = XL.which === 'sold' ? t('xl.sum_sold', { k: xlCols().length + 1 }) : t('xl.sum', { n: fmtNum(xlProducts(null).length), k: xlCols().length + 1 });
+  const go = $('#xl-go', m); go.disabled = XL.busy; go.innerHTML = `${ic('download')} ${esc(t(XL.busy ? 'xl.busy' : 'xl.go'))}`;
+}
+function openExcelExport() {
+  if (!canAudit()) { toast(t('ro.denied'), 'warn'); return; }
+  xlLoad();
+  const cols = xlAllowed();
+  const group = g => `<div class="panel" data-xl-group="${g}" style="margin:0"><div class="pb" style="padding:8px 12px">
+      <label class="check" style="padding:4px 0"><input type="checkbox" data-xl-g="${g}"> <b>${esc(t('xl.g_' + g))}</b></label>
+      ${cols.filter(c => c.g === g).map(c => `<label class="check" style="min-height:38px;padding:5px 0"><input type="checkbox" data-xl-c="${c.id}"> <span>${esc(t('xl.c_' + c.id))}</span></label>`).join('')}</div></div>`;
+  const el = openModal({
+    title: t('xl.title'), id: 'xl-modal', cls: 'wide',
+    body: `<p class="small muted" style="margin-top:0">${esc(t('xl.hint'))}</p>
+      <div id="xl-groups" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin-bottom:12px">${XL_GROUPS.map(group).join('')}</div>
+      <div id="xl-period" style="margin-bottom:12px"><label class="f">${esc(t('xl.period'))}: <b class="num" id="xl-range"></b></label>
+        <div class="chips" id="xl-presets" style="flex-wrap:wrap">${GS_PRESETS.map(p => `<button type="button" class="chip" data-act="xl-preset" data-p="${p}">${esc(t(p === 'custom' ? 'act.custom' : p === '30d' ? 'act.30d' : 'pr.' + p))}</button>`).join('')}</div>
+        <div class="grid2" id="xl-dates" hidden><div><label class="f" for="xl-from">${esc(t('from'))}</label><input class="input" type="date" id="xl-from" max="${esc(today())}"></div>
+          <div><label class="f" for="xl-to">${esc(t('to'))}</label><input class="input" type="date" id="xl-to" max="${esc(today())}"></div></div></div>
+      <div class="grid2"><div class="field"><label class="f" for="xl-cat">${esc(t('category'))}</label><select class="input" id="xl-cat"><option value="">${esc(t('all_categories'))}</option>${categories().map(c => `<option ${XL.cat === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+        <div class="field"><label class="f" for="xl-which">${esc(t('xl.which'))}</label><select class="input" id="xl-which">${XL_WHICH.map(w => `<option value="${w}" ${XL.which === w ? 'selected' : ''}>${esc(t('xl.w_' + w))}</option>`).join('')}</select></div></div>
+      ${isOwner() ? `<label class="check"><input type="checkbox" id="xl-inact" ${XL.inactive ? 'checked' : ''}> ${esc(t('prod.show_inactive'))}</label>` : ''}
+      <div id="xl-err" role="alert"></div><p class="small muted" id="xl-sum" style="margin-bottom:0"></p>`,
+    foot: `<button class="btn" data-act="modal-close">${esc(t('close'))}</button><button class="btn primary" data-act="xl-go" id="xl-go"></button>`
+  });
+  $('.modal-b', el).addEventListener('change', e => {
+    const x = e.target, on = x.checked;
+    if (x.dataset.xlC) { if (on) XL.cols.add(x.dataset.xlC); else XL.cols.delete(x.dataset.xlC); }
+    else if (x.dataset.xlG) cols.filter(c => c.g === x.dataset.xlG).forEach(c => { if (on) XL.cols.add(c.id); else XL.cols.delete(c.id); });
+    else if (x.id === 'xl-cat') XL.cat = x.value;
+    else if (x.id === 'xl-which') XL.which = x.value;
+    else if (x.id === 'xl-inact') XL.inactive = on;
+    else if (x.id === 'xl-from' || x.id === 'xl-to') { const k = x.id.slice(3); XL[k] = x.value || today(); xlFixRange(k); }
+    $('#xl-err', el).innerHTML = '';
+    xlSave(); xlDraw();
+  });
+  xlDraw();
+}
+async function xlGo() {
+  const m = $('#xl-modal'); if (!m || XL.busy) return;
+  const cols = [XL_COLS[0]].concat(xlCols()), from = XL.from, to = XL.to, err = msg => { const b = $('#xl-err', m); if (b) b.innerHTML = msg ? `<div class="notice red small">${esc(msg)}</div>` : ''; };
+  if (cols.length < 2) { err(t('xl.none_col')); return; }
+  XL.busy = true; err(''); xlDraw();
+  try {
+    // the quantities as the server has them now; without internet the last ones this device read, and the file says so
+    const fresh = await refreshData(true);
+    let sold = null;
+    if (xlNeedsSales()) {
+      try {
+        const year = GD.year && Date.now() - GD.yearAt < 120000 && from >= addDays(today(), -364) && to <= today();
+        sold = xlSold(year ? GD.year : await loadSales(from, to, true), from, to);
+      } catch (e) { err(t('xl.no_sales', { e: errMsg(e) })); return; }
+    }
+    if (!m.isConnected) return; // closed while it was loading
+    const list = xlProducts(sold); if (!list.length) { err(t('xl.no_rows')); return; }
+    const head = c => t('xl.c_' + c.id) + (c.g === 'jual' ? ` (${xlPeriod()})` : '');
+    const now = new Date().toISOString(), info = [[t('xl.i_store'), settings().store_name || 'Khair Mart'], [t('xl.i_made'), `${fmtDateTime(now)} · ${S.user}`], [t('xl.i_stock'), fresh ? fmtDateTime(now) : t('xl.i_offline')],
+      [t('xl.i_rows'), fmtNum(list.length)], [t('category'), XL.cat || t('all_categories')], [t('xl.which'), t('xl.w_' + XL.which)]];
+    if (sold) info.push([t('xl.period'), xlPeriod()], [t('xl.i_note'), t('xl.i_sold')]);
+    if (cols.some(c => c.id === 'cost' || c.id === 'vcost')) {
+      info.push([t('xl.i_nocost'), fmtNum(list.filter(p => !(int(p.cost_price) > 0)).length)]);
+      if (cols.some(c => c.id === 'vcost')) info.push([t('xl.i_vcost'), fmtRp(sum(list, p => int(p.cost_price) > 0 ? Math.round(num(p.stock) * int(p.cost_price)) : 0))]);
+    }
+    const rtl = S.lang === 'ar';
+    KXlsx.save(`khair-mart-stok-${today()}.xlsx`, await KXlsx.make([
+      { name: t('nav.products'), rtl, filter: true, cols: cols.map(c => ({ head: head(c), kind: c.kind, width: c.g === 'jual' ? 30 : c.width })), rows: list.map(p => cols.map(c => c.val(p, sold && sold.get(String(p.id))))) },
+      { name: 'Info', rtl, cols: [{ head: t('xl.i_head'), kind: 'text', width: 34 }, { head: '', kind: 'text', width: 60 }], rows: info }]));
+    toast(t(fresh ? 'xl.done' : 'xl.done_offline', { n: fmtNum(list.length) }), fresh ? 'ok' : 'warn');
+  } catch (e) { console.error(e); err(t('xl.fail')); } finally { XL.busy = false; xlDraw(); }
+}
+Object.assign(ACT, {
+  'xl-open': () => openExcelExport(),
+  'xl-preset': el => { XL.preset = el.dataset.p; xlFixRange(); xlSave(); xlDraw(); },
+  'xl-go': () => xlGo()
+});
+Object.assign(I18N.id, {
+  'xl.btn': 'Ekspor Excel', 'xl.title': 'Ekspor ke Excel', 'xl.hint': 'Centang data yang ingin dikirim ke Excel. Nama barang selalu ikut. Pilihan Anda diingat di perangkat ini.',
+  'xl.g_barang': 'Jenis barang', 'xl.g_stok': 'Jumlah stok', 'xl.g_harga': 'Harga', 'xl.g_jual': 'Jumlah terjual',
+  'xl.c_name': 'Nama barang', 'xl.c_sku': 'Barcode / SKU', 'xl.c_cat': 'Kategori', 'xl.c_unit': 'Satuan', 'xl.c_supplier': 'Pemasok',
+  'xl.c_stock': 'Stok total', 'xl.c_shelf': 'Stok rak', 'xl.c_wh': 'Stok gudang', 'xl.c_min': 'Stok minimum',
+  'xl.c_retail': 'Harga eceran', 'xl.c_whole': 'Harga grosir', 'xl.c_cost': 'Harga modal', 'xl.c_vcost': 'Nilai stok (modal)', 'xl.c_margin': 'Margin %',
+  'xl.c_sold': 'Terjual', 'xl.c_omzet': 'Nilai penjualan', 'xl.c_inv': 'Jumlah nota',
+  'xl.c_last_date': 'Masuk terakhir', 'xl.c_last_sup': 'Pemasok terakhir', 'xl.c_last_price': 'Harga masuk terakhir',
+  'xl.period': 'Periode penjualan', 'xl.which': 'Barang yang dikirim', 'xl.w_all': 'Semua barang', 'xl.w_ada': 'Yang ada stoknya', 'xl.w_low': 'Stok menipis', 'xl.w_habis': 'Stok habis', 'xl.w_sold': 'Yang terjual di periode ini',
+  'xl.sum': '{n} barang · {k} kolom', 'xl.sum_sold': 'Barang yang terjual di periode ini · {k} kolom', 'xl.go': 'Buat file Excel', 'xl.busy': 'Menyiapkan…',
+  'xl.none_col': 'Centang minimal satu data.', 'xl.no_rows': 'Tidak ada barang yang cocok dengan pilihan ini.', 'xl.no_sales': 'Data penjualan tidak bisa dibaca: {e} Coba lagi, atau hapus centang "Jumlah terjual".',
+  'xl.fail': 'File Excel gagal dibuat. Coba lagi.', 'xl.done': 'File Excel siap: {n} barang', 'xl.done_offline': 'File Excel siap: {n} barang. Tanpa internet: stok dari data terakhir di perangkat ini.',
+  'xl.i_head': 'Keterangan', 'xl.i_store': 'Toko', 'xl.i_made': 'Dibuat', 'xl.i_stock': 'Stok per', 'xl.i_offline': 'data terakhir di perangkat ini (tanpa internet)', 'xl.i_rows': 'Jumlah barang', 'xl.i_note': 'Penjualan',
+  'xl.i_sold': 'Nota batal tidak dihitung; nilai per baris sebelum diskon nota.', 'xl.i_nocost': 'Barang tanpa harga modal', 'xl.i_vcost': 'Total nilai stok (modal)'
+});
+Object.assign(I18N.ar, {
+  'xl.btn': 'تصدير Excel', 'xl.title': 'تصدير إلى Excel', 'xl.hint': 'اختر المعلومات التي تريد إرسالها إلى Excel. اسم البضاعة موجود دائمًا. يتذكر هذا الجهاز اختيارك.',
+  'xl.g_barang': 'نوع البضاعة', 'xl.g_stok': 'الكمية', 'xl.g_harga': 'الأثمان', 'xl.g_jual': 'الكمية المباعة',
+  'xl.c_name': 'اسم البضاعة', 'xl.c_sku': 'الباركود', 'xl.c_cat': 'الفئة', 'xl.c_unit': 'الوحدة', 'xl.c_supplier': 'المورد',
+  'xl.c_stock': 'المخزون الكلي', 'xl.c_shelf': 'على الرف', 'xl.c_wh': 'في المستودع', 'xl.c_min': 'الحد الأدنى',
+  'xl.c_retail': 'سعر التجزئة', 'xl.c_whole': 'سعر الجملة', 'xl.c_cost': 'سعر التكلفة', 'xl.c_vcost': 'قيمة المخزون (تكلفة)', 'xl.c_margin': 'الهامش %',
+  'xl.c_sold': 'الكمية المباعة', 'xl.c_omzet': 'قيمة المبيعات', 'xl.c_inv': 'عدد الفواتير',
+  'xl.c_last_date': 'آخر وارد', 'xl.c_last_sup': 'مورد آخر وارد', 'xl.c_last_price': 'سعر آخر وارد',
+  'xl.period': 'فترة المبيعات', 'xl.which': 'البضاعة المرسلة', 'xl.w_all': 'كل البضاعة', 'xl.w_ada': 'ما له مخزون', 'xl.w_low': 'المخزون القليل', 'xl.w_habis': 'النافد', 'xl.w_sold': 'ما بيع في هذه الفترة',
+  'xl.sum': '{n} صنف · {k} عمود', 'xl.sum_sold': 'البضاعة المباعة في هذه الفترة · {k} عمود', 'xl.go': 'إنشاء ملف Excel', 'xl.busy': 'جارٍ التحضير…',
+  'xl.none_col': 'اختر معلومة واحدة على الأقل.', 'xl.no_rows': 'لا توجد بضاعة مطابقة لهذا الاختيار.', 'xl.no_sales': 'تعذّرت قراءة المبيعات: {e} حاول مرة أخرى، أو ألغِ اختيار «الكمية المباعة».',
+  'xl.fail': 'تعذّر إنشاء ملف Excel. حاول مرة أخرى.', 'xl.done': 'ملف Excel جاهز: {n} صنف', 'xl.done_offline': 'ملف Excel جاهز: {n} صنف. بلا إنترنت: المخزون من آخر بيانات في هذا الجهاز.',
+  'xl.i_head': 'معلومات', 'xl.i_store': 'المتجر', 'xl.i_made': 'أُنشئ', 'xl.i_stock': 'المخزون بتاريخ', 'xl.i_offline': 'آخر بيانات في هذا الجهاز (بلا إنترنت)', 'xl.i_rows': 'عدد الأصناف', 'xl.i_note': 'المبيعات',
+  'xl.i_sold': 'الفواتير الملغاة لا تُحسب؛ القيمة لكل سطر قبل خصم الفاتورة.', 'xl.i_nocost': 'أصناف بلا سعر تكلفة', 'xl.i_vcost': 'إجمالي قيمة المخزون (تكلفة)'
 });
 
 /* ========== Boot ========== */

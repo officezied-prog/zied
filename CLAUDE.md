@@ -224,6 +224,15 @@ without it; the phone's own typos still count on `fail_count` (`worker/src/authg
 `trustToken`; `passkey.js` too). The owner's "Buka kunci" (Pengaturan → Pengguna) now also shows for a PIN lock and clears both;
 a new PIN clears both. Bodies over 12 MB are refused (413) before being read. Tests `worker/test/v84.test.js`,
 `tests/device-pass.spec.js`, `tests-kasir/device-pass.spec.js`.
+**v85 — "Ekspor ke Excel": whoever exports chooses what (owner 3.11.0; owner 2026-12-30: «عند إرسال المخزون من التطبيق إلى إكسل … نحتاج
+الكمية. واجعل هناك خيار ماذا تريد أن ترسل: نوع البضاعة، الكمية، الأثمان، الكمية المباعة خلال فترة … المالك، المدير، المحاسب»):** button
+"Ekspor Excel" in Produk and in Gudang (owner, manager, accountant: `openExcelExport`, `XL_COLS`): tick the columns in four groups —
+Jenis barang, Jumlah stok (total / rak / gudang / minimum), Harga (the cost per `canSeeCost()`, the margin per `canSeeMargin()`), Jumlah
+terjual (qty / value / invoices between two dates, void sales left out) — and the goods (category; all / in stock / low / out / sold in the
+period); the choice is kept per account on the device (`kpos.xl`). The stock is read again just before; without internet the file says it
+is the device's last stock, and sold quantities that could not be read give a message, never zeros. A real `.xlsx` made on the device
+(`shared/xlsx.js`, KXlsx: no library), a barcode as text (a CSV opened in Excel showed "2,26E+12"); second sheet "Info". "Daftar harga
+modal" now downloads such a file too, with the stock (it had none). No server change. Tests `tests/excel-export.spec.js`.
 **History cleaned (2026-10-23; owner chose «ب»: the repo stays public and free):** every branch and the `android` tag were rewritten once
 (git-filter-repo `--sensitive-data-removal`): the owner's full name, the owner's and the manager's personal WhatsApp numbers, the bank
 account, the old notes' store-key hints, the cold stores' agreed rates and a supplier's name are gone from every old version; the owner's
