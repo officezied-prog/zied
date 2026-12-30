@@ -873,6 +873,12 @@ async function apiBootstrap() {
   bootApplied = n;
   return r;
 }
+/* v87: fresh data that comes in while a finger (or the mouse) is down waits for its release, 1.5 s at most: a button replaced between
+   press and release lost the tap. */
+let ptrDown = 0, ptrTimer = 0;
+document.addEventListener('pointerdown', () => { clearTimeout(ptrTimer); ptrDown = Date.now(); }, { passive: true, capture: true });
+['pointerup', 'pointercancel'].forEach(ev => document.addEventListener(ev, () => { clearTimeout(ptrTimer); ptrTimer = setTimeout(() => { ptrDown = 0; }, 60); }, { passive: true, capture: true })); // the click comes just after
+async function tapDone() { while (ptrDown && Date.now() - ptrDown < 1500) await new Promise(r => setTimeout(r, 30)); }
 async function refreshData(quiet) {
   try {
     const r = await apiBootstrap();
@@ -883,6 +889,7 @@ async function refreshData(quiet) {
       saveCache();
     }
     S.offline = false;
+    if (ptrDown) await tapDone();
     if (S.inApp) { renderShell(); if (S.view === 'pos') { renderPosSkeleton(); renderGrid(); renderCart(); focusSearch(); } else keepTyped(() => RENDER[S.view] && RENDER[S.view]()); }
     const hl = $('#held-list'); if (hl) drawHeld(hl); // an open held list is re-priced with the fresh data
     return true;
@@ -2241,6 +2248,7 @@ async function pollApprovals() {
 }
 setInterval(pollApprovals, 60000);
 RENDER.approvals = function () {
+  const was = $('#apr-list'); if (was && $('.apr-card', was)) AP.kept = { user: was.dataset.user, cards: aprTyped(was) }; // v87
   $('#view-approvals').innerHTML = `<div class="view-head"><h1>${esc(t('nav.approvals'))}</h1><button class="btn" data-act="apr-refresh">${ic('refresh')} ${esc(t('refresh'))}</button></div>
     <p class="muted" style="margin-top:0">${esc(t('apr.inbox_hint'))}</p>${isAudit() && (S.repacksOpen || []).length ? `<div class="panel" id="rp-open"><h3>${ic('repack')} ${esc(t('rp.open_title'))}</h3><div class="pb" id="rp-open-body"></div></div>` : ''}<div id="apr-list"><div class="empty">${esc(t('loading'))}</div></div>`;
   rpDrawOpen(); // v63: the accountant (no stock screen) confirms the packs made here
@@ -2376,13 +2384,24 @@ function bindRepackCard(card) {
   upd();
 }
 const repackCardQty = card => ({ to_qty: qtyVal($('[data-rk-to]', card).value || ''), from_qty: qtyVal($('[data-rk-from]', card).value || '') });
+/** What the person has typed or ticked on the cards: the note, a repack's quantities (v38), a pay plan's ticks (v81: an item the owner
+ *  dropped must not come back ticked and be authorized) and a new product's corrected prices. Only what he could change. */
+function aprTyped(box) {
+  const out = {};
+  if (box) $$('.apr-card', box).forEach(c => {
+    const o = out[c.dataset.req] = { note: $('[data-note]', c).value, rk: $('[data-rk-to]', c) ? [$('[data-rk-to]', c).value, $('[data-rk-from]', c).value] : null, pp: {}, np: {} };
+    $$('[data-pp-item]', c).forEach(x => { if (!x.disabled) o.pp[x.dataset.idx] = x.checked; });
+    $$('[data-np-price]', c).forEach(x => { if (!x.disabled && x.value !== x.defaultValue) o.np[x.dataset.npPrice] = x.value; });
+  });
+  return out;
+}
 function drawApprovals() {
   const box = $('#apr-list'); if (!box) return;
   const sig = AP.list.map(a => a.request_id + (a.can_decide === false ? '-' : '+')).join('|') + '#' + S.lang + '#' + S.user; // a new login may decide what the last one could only see
   if (box.dataset.sig === sig && box.querySelector('.apr-card, .empty')) return; // unchanged: keep typed notes
-  // v81: a pay plan's ticks survive a poll too (an item the owner dropped must not come back ticked and be authorized); only ticks he could change count
-  const notes = {}, rkq = {}, ppk = {}; $$('.apr-card', box).forEach(c => { notes[c.dataset.req] = $('[data-note]', c).value; if ($('[data-rk-to]', c)) rkq[c.dataset.req] = [$('[data-rk-to]', c).value, $('[data-rk-from]', c).value]; const pp = $$('[data-pp-item]', c).filter(x => !x.disabled); if (pp.length) ppk[c.dataset.req] = Object.fromEntries(pp.map(x => [x.dataset.idx, x.checked])); });
-  box.dataset.sig = sig;
+  // v87: also over a whole redraw of the screen (AP.kept: the fresh data after a login, another screen in between) — of the same person only
+  const kept = Object.assign({}, AP.kept && AP.kept.user === S.user ? AP.kept.cards : null, aprTyped(box)); AP.kept = null;
+  box.dataset.sig = sig; box.dataset.user = S.user;
   box.innerHTML = AP.list.length ? AP.list.map(a => {
     const can = a.can_decide !== false;
     return `<div class="card pad apr-card ${AP.fresh && AP.fresh.has(a.request_id) ? 'new' : ''}" data-req="${esc(a.request_id)}" data-kind="${esc(a.kind || 'credit')}">
@@ -2391,7 +2410,16 @@ function drawApprovals() {
       <div class="row" style="margin-top:10px;justify-content:flex-end">${can ? '' : `<span class="badge gold grow" style="justify-content:center" data-owner-only>${ic('lock')} ${esc(t(a.kind === 'opname' ? (a.approver_role === 'owner' ? 'gd.needs_owner' : 'gd.needs_mgr') : a.kind === 'void' && a.approver_role !== 'owner' && !voidOldDate(a, aprPayload(a)) && String(a.cashier).toLowerCase() === String(S.user).toLowerCase() ? 'apr.own_req' : 'apr.owner_only'))}</span>`}
         <button class="btn danger" data-act="apr-decide" data-d="rejected" data-id="${esc(a.request_id)}" ${can ? '' : 'disabled'}>${esc(t('apr.reject'))}</button><button class="btn primary" data-act="apr-decide" data-d="approved" data-id="${esc(a.request_id)}" ${can ? '' : 'disabled'}>${esc(t('apr.approve'))}</button></div>
     </div>`; }).join('') : `<div class="empty">${ic('check')}<div>${esc(t('apr.none'))}</div></div>`;
-  $$('.apr-card', box).forEach(c => { if (notes[c.dataset.req]) $('[data-note]', c).value = notes[c.dataset.req]; if (rkq[c.dataset.req]) { $('[data-rk-to]', c).value = rkq[c.dataset.req][0]; $('[data-rk-from]', c).value = rkq[c.dataset.req][1]; } if (ppk[c.dataset.req]) $$('[data-pp-item]', c).forEach(x => { if (!x.disabled && x.dataset.idx in ppk[c.dataset.req]) x.checked = ppk[c.dataset.req][x.dataset.idx]; }); if (c.dataset.kind === 'repack') bindRepackCard(c); }); // v38: typed quantities survive a poll
+  $$('.apr-card', box).forEach(c => {
+    const k = kept[c.dataset.req];
+    if (k) {
+      if (k.note) $('[data-note]', c).value = k.note;
+      if (k.rk && $('[data-rk-to]', c)) { $('[data-rk-to]', c).value = k.rk[0]; $('[data-rk-from]', c).value = k.rk[1]; }
+      $$('[data-pp-item]', c).forEach(x => { if (!x.disabled && x.dataset.idx in k.pp) x.checked = k.pp[x.dataset.idx]; });
+      $$('[data-np-price]', c).forEach(x => { if (!x.disabled && x.dataset.npPrice in k.np) x.value = k.np[x.dataset.npPrice]; });
+    }
+    if (c.dataset.kind === 'repack') bindRepackCard(c);
+  });
 }
 async function decideApproval(id, decision, btn) {
   const card = btn.closest('.apr-card');

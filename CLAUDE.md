@@ -261,7 +261,10 @@ owner (old → new, stock and its value, who, why; detail `{k:'price',pid,cost}`
 keep that wording. (4) `tellNegative` at bootstrap: products below 0 → one 'Sistem' notice to the manager, again after 7 days (setting
 `neg_told`); "Lihat" opens Laporan inventaris → minus, "Sesuaikan" is on the stock card, "Balas" answers the owner. (5) Khair Kasir
 never holds costs: a request with a cost shows no number and no buttons there (`aprNoCost`), it is decided in the manager's app.
-Tests `worker/test/v87.test.js`, `tests/v87.spec.js`, `tests-kasir/credit.spec.js`.
+(6) The fresh data that comes in after a login redraws the screen (`refreshData`): Persetujuan keeps the notes, a pay plan's ticks (a
+payment the owner had dropped came back ticked and would have been authorized), repack quantities and corrected prices (`aprTyped`,
+`AP.kept`, the same person only), and the redraw waits while a finger is down (`tapDone`, ≤ 1.5 s: the tap was lost).
+Tests `worker/test/v87.test.js`, `tests/v87.spec.js`, `tests/refresh-keeps.spec.js`, `tests-kasir/credit.spec.js`.
 **History cleaned (2026-10-23; owner chose «ب»: the repo stays public and free):** every branch and the `android` tag were rewritten once
 (git-filter-repo `--sensitive-data-removal`): the owner's full name, the owner's and the manager's personal WhatsApp numbers, the bank
 account, the old notes' store-key hints, the cold stores' agreed rates and a supplier's name are gone from every old version; the owner's
