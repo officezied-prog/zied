@@ -24,6 +24,7 @@ const INDEXES = {
   pos_shifts: ['status', 'shift_date', 'shift_id'], // v78: shift_id — a cancelled sale leaves its drawer
   pos_repacks: ['repack_date'],
   pos_activity: ['act_date', 'kind'],
+  pos_cost_log: ['product_id', 'log_date'], // v86
   pos_bank_lines: ['account_id', 'period'],
   pos_returns: ['return_date', 'ref'],
   pos_photos: ['photo_id'],
@@ -84,8 +85,9 @@ function buildSchema() {
 // single STORE_KEY declaration (`const`/`var` STORE_KEY = '__STORE_KEY__';) which we strip so
 // STORE_KEY becomes a parameter fed from the Worker secret.
 const PROCESSES = [
-  // v72: shared/measure.js (KMeasure — the sizes in product names, also loaded by the apps) goes before the POS process
-  { srcs: [['..', 'shared', 'measure.js'], ['..', 'backend', 'process.js']], fn: 'runProcess', out: 'process.gen.js' },
+  // v72: shared/measure.js (KMeasure — the sizes in product names, also loaded by the apps) goes before the POS process;
+  // v86: shared/stock-moves.js (KStock — the inventory report's calculation) too
+  { srcs: [['..', 'shared', 'measure.js'], ['..', 'shared', 'stock-moves.js'], ['..', 'backend', 'process.js']], fn: 'runProcess', out: 'process.gen.js' },
   { srcs: [['..', 'backend', 'field', 'process-field.js']], fn: 'runProcessField', out: 'process-field.gen.js' },
   { srcs: [['..', 'backend', 'chat', 'chat-core.js'], ['..', 'backend', 'chat', 'process-chat.js']], fn: 'runProcessChat', out: 'process-chat.gen.js' },
   { srcs: [['..', 'backend', 'attendance', 'att-core.js'], ['..', 'backend', 'attendance', 'process-att.js']], fn: 'runProcessAtt', out: 'process-att.gen.js' },

@@ -42,7 +42,7 @@ function toDb(table, col, v) {
 // inbox every minute, the sales / activity refreshes, the device ping — never read the two big tables (every product,
 // every customer), which they do not use. Fewer D1 rows read per day and less CPU per request; test/light-polls.test.js
 // proves each of these answers (and writes) exactly the same with and without them.
-export const LIGHT_ACTIONS = ['list_approvals', 'check_approval', 'get_sales', 'list_activity', 'device_ping', 'list_purchases'];
+export const LIGHT_ACTIONS = ['list_approvals', 'check_approval', 'get_sales', 'list_activity', 'device_ping', 'list_purchases', 'cost_history'];
 export function loaderSpecs(req, opts = {}) {
   const data = (req && req.data) || {};
   const inReturnOrSale = ['request_return', 'get_sale'].indexOf(req.action) >= 0;
@@ -76,6 +76,7 @@ export function loaderSpecs(req, opts = {}) {
   return {
     ...tamper,
     ...(req.action === 'finance_position' ? financeSpecs(data) : {}), // v67
+    ...(req.action === 'stock_report' ? stockSpecs(data) : {}), ...(req.action === 'cost_history' ? costLogSpec(data) : {}), // v86
     'Get Users': all('pos_users'),
     'Get Settings': all('pos_settings'),
     ...(!opts.full && LIGHT_ACTIONS.indexOf(req.action) >= 0 ? {} : { 'Get Products': all('pos_products'), 'Get Customers': all('pos_customers') }),
@@ -162,6 +163,32 @@ export function loaderSpecs(req, opts = {}) {
       params: [req.bank_account, req.bank_period],
     },
   };
+}
+
+// v86 (owner 2026-12-30: the inventory report — opening stock, in, sold, balance): every movement from the period's first day until
+// now, summed per product in SQL (`aft` = after the period's last day): a few rows per product back, whatever was sold. Read only by
+// stock_report; shared/stock-moves.js puts them together. The cancelled sales come line by line (few) with the day they were cancelled.
+function stockSpecs(data) {
+  const isD = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s == null ? '' : s));
+  const from = isD(data.from) ? String(data.from) : '9999-12-31', to = isD(data.to) ? String(data.to) : '9999-12-31';
+  const since = from === '9999-12-31' ? from : new Date(Date.parse(from + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10); // voided_at is a UTC instant
+  return {
+    'Get Stk Purchases': { table: 'pos_purchases', params: [to, from, HIGH],
+      sql: "SELECT MIN(id) AS id, product_id, CASE WHEN purchase_date > ? THEN 1 ELSE 0 END AS aft, supplier_kind AS k, SUM(qty) AS q FROM (SELECT id, product_id, purchase_date, qty, CASE UPPER(TRIM(COALESCE(supplier, ''))) WHEN 'KEMAS ULANG' THEN 'kemas' WHEN 'STOK OPNAME' THEN 'adj' WHEN 'PENYESUAIAN STOK' THEN 'adj' ELSE CASE WHEN match_status = 'retur' THEN 'retur' ELSE 'in' END END AS supplier_kind FROM pos_purchases WHERE purchase_date >= ? AND purchase_date <= ?) GROUP BY product_id, aft, k" },
+    'Get Stk Items': { table: 'pos_sale_items', params: [to, from, HIGH],
+      sql: 'SELECT MIN(id) AS id, product_id, CASE WHEN sale_date > ? THEN 1 ELSE 0 END AS aft, SUM(qty) AS q FROM pos_sale_items WHERE sale_date >= ? AND sale_date <= ? GROUP BY product_id, aft' },
+    'Get Stk Voids': { table: 'pos_sale_items', params: [since],
+      sql: "SELECT i.id AS id, i.product_id AS product_id, i.qty AS q, i.sale_date AS sd, s.voided_at AS vat FROM pos_sales s JOIN pos_sale_items i ON i.invoice_no = s.invoice_no WHERE s.status = 'void' AND COALESCE(NULLIF(s.voided_at, ''), s.sale_date) >= ? ORDER BY i.id" },
+    'Get Stk Returns': { table: 'pos_returns', params: [from, HIGH],
+      sql: "SELECT id, return_date, lines FROM pos_returns WHERE return_date >= ? AND return_date <= ? AND status = 'approved' AND COALESCE(kind, '') != 'pemasok' ORDER BY id" },
+  };
+}
+/** v86: a product's cost changes (newest first), or every change between two days. */
+function costLogSpec(data) {
+  const isD = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s == null ? '' : s));
+  return { 'Get Cost Log': Number(data.product_id) > 0
+    ? { table: 'pos_cost_log', sql: 'SELECT * FROM pos_cost_log WHERE product_id = ? ORDER BY id DESC LIMIT 200', params: [Number(data.product_id)] }
+    : { table: 'pos_cost_log', sql: 'SELECT * FROM pos_cost_log WHERE log_date >= ? AND log_date <= ? ORDER BY id DESC LIMIT 1000', params: [isD(data.from) ? String(data.from) : '9999-12-31', isD(data.to) ? String(data.to) : '0000-01-01'] } };
 }
 
 // v67 (owner 2026-10-20, majoo screenshots: «اضف هذه المميزات»): the Keuangan screen's sums (process.js finance_position), read only by

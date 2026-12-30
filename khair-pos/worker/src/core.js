@@ -117,6 +117,15 @@ export const POS_MIGRATIONS = [
   // v84 security: a stranger's wrong PINs (no device pass) are counted and locked apart (src/authgate.js; it adds them itself too)
   'ALTER TABLE pos_users ADD COLUMN ext_fail REAL',
   'ALTER TABLE pos_users ADD COLUMN ext_locked_until TEXT',
+  // v86 (owner 2026-12-30): every change of a product's cost price is kept (pos_cost_log). It starts with the changes made by hand
+  // since the price approvals exist (kind 'price': their payload has the old and the new cost), copied once while the table is empty.
+  // (pos_sales.voided_at: the day a cancelled sale's goods came back; the older ones take it from their approval / the activity log)
+  'ALTER TABLE pos_sales ADD COLUMN voided_at TEXT',
+  "UPDATE pos_sales SET voided_at = COALESCE((SELECT MAX(a.decided_at) FROM pos_approvals a WHERE a.kind = 'void' AND a.ref = pos_sales.invoice_no AND a.status IN ('used', 'approved')), (SELECT MAX(x.at) FROM pos_activity x WHERE x.kind = 'batal' AND x.ref = pos_sales.invoice_no), sale_date) WHERE status = 'void' AND COALESCE(voided_at, '') = ''",
+  'CREATE TABLE IF NOT EXISTS pos_cost_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, log_date TEXT, product_id REAL, name TEXT, from_cost REAL, to_cost REAL, stock REAL, source TEXT, ref TEXT, note TEXT, user TEXT, role TEXT)',
+  'CREATE INDEX IF NOT EXISTS idx_pos_cost_log_product_id ON pos_cost_log (product_id)',
+  'CREATE INDEX IF NOT EXISTS idx_pos_cost_log_log_date ON pos_cost_log (log_date)',
+  "INSERT INTO pos_cost_log (at, log_date, product_id, name, from_cost, to_cost, source, ref, note, user, role) SELECT t, date(t, '+7 hours'), CAST(ref AS REAL), json_extract(pl, '$.product_name'), json_extract(pl, '$.changes.cost_price.from'), json_extract(pl, '$.changes.cost_price.to'), 'ubah', request_id, note, decided_by, '' FROM (SELECT id, ref, request_id, note, decided_by, COALESCE(NULLIF(decided_at, ''), created_at) AS t, CASE WHEN json_valid(payload) THEN payload ELSE '{}' END AS pl FROM pos_approvals WHERE kind = 'price' AND status IN ('auto', 'used', 'approved')) WHERE json_extract(pl, '$.changes.cost_price.to') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pos_cost_log) ORDER BY id",
 ];
 export async function ensurePosSchema(adapter) {
   let known = false;

@@ -55,6 +55,7 @@ test('v75: no read of the frequent requests scans a whole table that grows — e
     ['khair-pos', 'Pemilik', 'bootstrap'], ['khair-pos', 'Pemilik', 'list_approvals'], ['khair-pos', 'Jihan', 'bootstrap'],
     ['khair-pos', 'Jihan', 'party_ledger', { supplier: 'CV Sumber Makmur' }], ['khair-pos', 'Pemilik', 'get_sales', { from: DAY, to: DAY }],
     ['khair-pos', 'Pemilik', 'list_purchases', { from: DAY, to: DAY }], ['khair-pos', 'Pemilik', 'daily_report', { date: DAY }],
+    ['khair-pos', 'Pemilik', 'stock_report', { from: DAY, to: DAY }], ['khair-pos', 'Pemilik', 'cost_history', { product_id: 1 }], ['khair-pos', 'Pemilik', 'cost_history', { from: DAY, to: DAY }], // v86
     ['khair-field', 'Rani', 'field_bootstrap'], ['khair-field', 'Rani', 'track', { points: [{ lat: -6.2, lng: 106.8, t: new Date().toISOString(), acc: 9 }] }],
     ['khair-field', 'Pemilik', 'list_field', { from: DAY, to: DAY }],
     ['khair-chat', 'Siti', 'chat_bootstrap'], ['khair-chat', 'Siti', 'chat_poll', { cursors: {} }],

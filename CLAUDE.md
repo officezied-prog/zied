@@ -233,6 +233,18 @@ period); the choice is kept per account on the device (`kpos.xl`). The stock is 
 is the device's last stock, and sold quantities that could not be read give a message, never zeros. A real `.xlsx` made on the device
 (`shared/xlsx.js`, KXlsx: no library), a barcode as text (a CSV opened in Excel showed "2,26E+12"); second sheet "Info". "Daftar harga
 modal" now downloads such a file too, with the stock (it had none). No server change. Tests `tests/excel-export.spec.js`.
+**v86 — "Laporan inventaris": the stock report like Majoo's, the stock's value, the cost menu and its history (owner 3.12.0, server; owner
+2026-12-30: «a complete Inventory Management and Reporting System, similar to the inventory report shown in the attached Majoo screenshot»):**
+new view `inventaris` (owner, manager, accountant), tabs "Laporan stok" (period; Awal, Masuk, Terjual, Lainnya ±, Akhir, Satuan, Harga modal,
+Nilai per product; total value = cost × stock of active products, a stock below 0 worth 0, exactly Keuangan's number; value per category;
+Excel with a title block — `KXlsx` `top` / `total`), "Harga modal (HPP)" (the v81 cost list, no longer a window, with "Ubah" on each line: the
+effect on the total is shown before saving) and "Riwayat harga modal". Server `stock_report` (SQL sums per product, `shared/stock-moves.js`
+KStock, shared with mock.js; opening = stock now minus every movement since, so it always adds up) and `cost_history`. **Every cost change is
+logged centrally** (`logCosts` in `done()`: table `pos_cost_log`; a handler may set `costWhy`), so a new way of changing a cost is logged by
+itself. Who may change a cost is unchanged: the owner at once; the manager's — and now the accountant's — request goes to the owner. New
+`pos_sales.voided_at`; an import that changes a stock leaves a movement row (cost 0); `stock_adjust` is dated in Jakarta time; the stock card
+shows customer returns. Column chooser (v85): + Outlet and "Pergerakan stok". Tests `worker/test/v86.test.js`, `tests/inventaris.spec.js`
+(`tests/xlsx-read.js` reads the files).
 **History cleaned (2026-10-23; owner chose «ب»: the repo stays public and free):** every branch and the `android` tag were rewritten once
 (git-filter-repo `--sensitive-data-removal`): the owner's full name, the owner's and the manager's personal WhatsApp numbers, the bank
 account, the old notes' store-key hints, the cold stores' agreed rates and a supplier's name are gone from every old version; the owner's

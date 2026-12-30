@@ -4,7 +4,7 @@ const MockServer = (() => {
   const DBKEY = 'kmock.db';
   const COST_KEYS = ['cost_price', 'total_cost', 'profit', 'line_profit', 'cost'];
   const CHANNELS = ['toko', 'whatsapp', 'shopee', 'tiktok', 'tokopedia', 'web', 'lainnya'];
-  const READ_ONLY = ['get_sale', 'list_returns', 'users', 'login', 'bootstrap', 'get_sales', 'list_purchases', 'check_approval', 'list_approvals', 'list_pay_plans', 'list_transfers', 'list_photos', 'photo_file', 'field_bootstrap', 'list_field', 'product_images', 'orders_map', 'shop_photos', 'street_returns', 'list_devices', 'list_activity', 'party_ledger', 'bank_recon', 'profit_loss', 'list_invoice_changes', 'finance_position'];
+  const READ_ONLY = ['get_sale', 'list_returns', 'users', 'login', 'bootstrap', 'get_sales', 'list_purchases', 'check_approval', 'list_approvals', 'list_pay_plans', 'list_transfers', 'list_photos', 'photo_file', 'field_bootstrap', 'list_field', 'product_images', 'orders_map', 'shop_photos', 'street_returns', 'list_devices', 'list_activity', 'party_ledger', 'bank_recon', 'profit_loss', 'list_invoice_changes', 'finance_position', 'stock_report', 'cost_history'];
   class MockErr extends Error { constructor(code, message, extra) { super(message || code); this.code = code; this.extra = extra || null; } }
   const E = (code, msg, extra) => new MockErr(code, msg, extra);
   let ready = null;
@@ -393,6 +393,19 @@ const MockServer = (() => {
   }
   /** After every request (like the server's normShop): sales / voids / move_stock set the shelf; any other stock change
    *  keeps the shelf as it was, capped at the total; a new product's opening stock is on the shelf. */
+  /** v86 (as backend/process.js logCosts): one row per change of a product's cost, with its day, its cause and who. */
+  function logCosts(db, snap, body, res) {
+    const SRC = { save_product: 'ubah', change_price: 'ubah', save_purchase: 'masuk', import_products: 'impor', request_repack: 'kemas', repack: 'kemas', repack_start: 'kemas', repack_finish: 'kemas' };
+    const u = db.users.find(x => x.name.toLowerCase() === String(body.user || '').toLowerCase()) || {}, d = body.data || {};
+    const ap = body.action === 'decide_approval' ? db.approvals.find(a => a.request_id === d.request_id) : null, price = ap && ap.kind === 'price';
+    let why = ''; if (price) { try { why = JSON.parse(ap.payload).reason || ''; } catch (e) { why = ''; } }
+    (db.products || []).forEach(p => {
+      const o = snap.get(p.id); if (!o || o.cost === int(p.cost_price)) return;
+      (db.cost_log = db.cost_log || []).push({ id: nextId(db, 'cost_log'), at: jktISO(), log_date: jktDate(), product_id: p.id, name: p.name, from_cost: o.cost, to_cost: int(p.cost_price), stock: num(p.stock),
+        source: price ? 'ubah' : SRC[body.action] || 'koreksi', ref: price ? ap.request_id : strv((res && res.purchase_no) || d.repack_id), note: price ? 'diminta ' + strv(ap.cashier) + (why ? ': ' + why : '') : strv(body.action === 'save_purchase' ? d.supplier : d.reason), user: strv(u.name), role: strv(u.role) });
+      db._dirty = true;
+    });
+  }
   function normShop(db, snap) {
     const set = db._shopSet || {};
     db.products.forEach(p => {
@@ -1245,7 +1258,7 @@ const MockServer = (() => {
     const prodById = id => db.products.find(p => p.id === Number(id));
     const custById = id => db.customers.find(c => c.id === Number(id));
     if (u.role === 'sales' && !['login', 'bootstrap', 'device_ping', 'change_pin', 'report_tamper'].includes(action)) throw E('FORBIDDEN', 'Akun sales memakai aplikasi Khair Sales');
-    if (u.role === 'akuntan' && !['login', 'bootstrap', 'device_ping', 'change_pin', 'report_tamper', 'confirm_purchase', 'repack_finish', 'get_sales', 'list_purchases', 'get_sale', 'list_returns', 'daily_report', 'party_ledger', 'bank_recon', 'check_approval', 'list_photos', 'photo_file', 'list_corrections', 'save_product', 'list_approvals', 'decide_approval', 'list_invoice_changes', 'cancel_repack', 'save_supplier', 'set_transfer_bank', 'finance_position', 'audit_mark', 'report_error'].includes(action)) throw E('FORBIDDEN', 'Akun akuntan hanya untuk melihat laporan');
+    if (u.role === 'akuntan' && !['login', 'bootstrap', 'device_ping', 'change_pin', 'report_tamper', 'confirm_purchase', 'repack_finish', 'get_sales', 'list_purchases', 'get_sale', 'list_returns', 'daily_report', 'party_ledger', 'bank_recon', 'check_approval', 'list_photos', 'photo_file', 'list_corrections', 'save_product', 'list_approvals', 'decide_approval', 'list_invoice_changes', 'cancel_repack', 'save_supplier', 'set_transfer_bank', 'finance_position', 'audit_mark', 'report_error', 'stock_report', 'cost_history', 'change_price'].includes(action)) throw E('FORBIDDEN', 'Akun akuntan hanya untuk melihat laporan');
     if (['list_devices', 'list_activity'].includes(action) && !owner) throw E('FORBIDDEN', 'Hanya pemilik');
     if (action !== 'device_ping' && !['scan_purchase', 'scan_exit', 'scan_payment', 'scan_supplier_return', 'scan_expense', 'list_photos', 'photo_file'].includes(action)) deviceTouch(db, u, data.device, false);
 
@@ -1812,6 +1825,7 @@ const MockServer = (() => {
         const changes = {};
         for (const f of ['retail_price', 'wholesale_price', 'cost_price']) if (data[f] !== undefined && data[f] !== null && data[f] !== '' && int(data[f]) !== int(p[f])) { if (int(data[f]) < 0) throw E('INVALID', f); changes[f] = { from: int(p[f]), to: int(data[f]) }; }
         if (!Object.keys(changes).length) throw E('INVALID', 'No price change');
+        if (u.role === 'akuntan' && (!mockCostOk(db, u) || Object.keys(changes).some(f => f !== 'cost_price'))) throw E('FORBIDDEN', 'Akuntan hanya bisa mengusulkan koreksi harga modal'); // v86
         const reason = String(data.reason || '').trim();
         const direct = u.role === 'owner' || (u.role === 'manager' && !changes.cost_price);
         const payload = JSON.stringify({ changes, product_name: p.name, reason });
@@ -1993,6 +2007,8 @@ const MockServer = (() => {
             if (r.stock !== undefined && r.stock !== '') {
               // v39: nothing in the warehouse → the imported quantity is all on the shelf (as on the server)
               if (shopOf(p) >= num(p.stock)) { db._shopSet = db._shopSet || {}; db._shopSet[p.id] = Math.max(0, roundQty(r.stock)); }
+              const dq = roundQty(roundQty(r.stock) - num(p.stock)); // v86: an imported quantity is a movement too (as on the server)
+              if (dq) db.purchases.push({ id: nextId(db, 'purchase'), purchase_date: jktDate(), supplier: ADJUST_SUPPLIER, product_id: p.id, name: p.name, qty: dq, cost_price: 0, total: 0, note: 'Impor produk (CSV)', user: u.name });
               p.stock = roundQty(r.stock);
             }
             updated++;
@@ -2879,6 +2895,31 @@ const MockServer = (() => {
         pl.net_profit = gross - expTotal + retNet + stockDiff + collected;
         return { pl };
       }
+      case 'stock_report': { // v86 (as backend/process.js): the inventory report of a period, put together by the same shared/stock-moves.js
+        if (!['owner', 'manager', 'akuntan'].includes(u.role)) throw E('FORBIDDEN', 'Hanya pemilik, manajer atau akuntan');
+        const { from, to } = data, T = jktDate();
+        if (!isYmd(from) || !isYmd(to) || from > to) throw E('INVALID', 'Rentang tanggal tidak valid');
+        if (to > T) throw E('INVALID', 'Tanggal akhir tidak boleh setelah hari ini');
+        const aft = d => strv(d) > to ? 1 : 0, voided = new Map(db.sales.filter(s => s.status === 'void').map(s => [s.invoice_no, s]));
+        const M = KStock.compute(db.products, {
+          pur: db.purchases.filter(r => strv(r.purchase_date) >= from).map(r => ({ product_id: r.product_id, aft: aft(r.purchase_date), k: KStock.kindOf(r.supplier, r.match_status), q: num(r.qty) })),
+          items: db.items.filter(i => strv(i.sale_date) >= from).map(i => ({ product_id: i.product_id, aft: aft(i.sale_date), q: num(i.qty) })),
+          voids: db.items.filter(i => voided.has(i.invoice_no)).map(i => { const s = voided.get(i.invoice_no); return { product_id: i.product_id, q: num(i.qty), sd: strv(i.sale_date), vd: s.voided_at ? jktDate(s.voided_at) : strv(i.sale_date) }; }),
+          rets: [].concat(...db.returns.filter(r => r.status === 'approved' && r.kind !== 'pemasok' && strv(r.return_date) >= from).map(r => {
+            let ls = r.lines; if (typeof ls === 'string') { try { ls = JSON.parse(ls); } catch (e) { ls = []; } }
+            return (ls || []).filter(l => l.condition !== 'rusak').map(l => ({ product_id: l.product_id, aft: aft(r.return_date), q: num(l.qty) }));
+          }))
+        }, from, to), see = mockCostOk(db, u);
+        return { from, to, at: new Date().toISOString(), see_cost: see, rows: db.products.map(p => {
+          const o = Object.assign({ id: p.id }, M[String(p.id)]); ['adj', 'kemas', 'retur'].forEach(k => { if (!o[k]) delete o[k]; }); if (see) o.cost = int(p.cost_price); return o;
+        }) };
+      }
+      case 'cost_history': { // v86 (as backend/process.js)
+        if (!mockCostOk(db, u)) throw E('FORBIDDEN', 'Harga modal hanya untuk pemilik dan yang diizinkan pemilik');
+        if (!(num(data.product_id) > 0) && (!isYmd(data.from) || !isYmd(data.to) || data.from > data.to)) throw E('INVALID', 'Rentang tanggal tidak valid');
+        return { changes: (db.cost_log || []).filter(x => num(data.product_id) > 0 ? num(x.product_id) === num(data.product_id) : x.log_date >= data.from && x.log_date <= data.to).slice().reverse()
+          .map(x => ({ id: x.id, at: x.at, date: x.log_date, product_id: x.product_id, name: x.name, from: x.from_cost, to: x.to_cost, stock: x.stock, source: x.source, ref: x.ref, note: x.note, user: x.user })) };
+      }
       case 'finance_position': { // v67 (as backend/process.js): the Keuangan screen — drawers, accounts, money with no account, position, P&L extras
         if (!(owner || u.role === 'akuntan' || (u.role === 'manager' && mockCostOk(db, u)))) throw E('FORBIDDEN', 'Hanya pemilik, akuntan, atau manajer yang boleh melihat modal');
         const ff = strv(data.from), ft = strv(data.to);
@@ -2918,7 +2959,7 @@ const MockServer = (() => {
         if (seeCost) {
           const cat = {}, isMat = p => window.KRepackMock ? window.KRepackMock.isMaterial(p) : strv(p.category).toLowerCase() === 'bahan kemasan';
           stock = { value: 0, items: 0, materials: 0, materials_n: 0 };
-          db.products.filter(p => p.active !== false).forEach(p => { const v = Math.max(0, num(p.stock)) * int(p.cost_price), k = strv(p.category) || '—'; stock.value += v; stock.items++; cat[k] = (cat[k] || 0) + v; if (isMat(p)) { stock.materials += v; stock.materials_n++; } });
+          db.products.filter(p => p.active !== false).forEach(p => { const v = Math.round(Math.max(0, num(p.stock)) * int(p.cost_price)), k = strv(p.category) || '—'; stock.value += v; stock.items++; cat[k] = (cat[k] || 0) + v; if (isMat(p)) { stock.materials += v; stock.materials_n++; } });
           stock.value = Math.round(stock.value); stock.materials = Math.round(stock.materials);
           stock.by_cat = Object.keys(cat).map(k => ({ category: k, value: Math.round(cat[k]) })).sort((a, b) => b.value - a.value).slice(0, 30);
         }
@@ -3187,7 +3228,7 @@ const MockServer = (() => {
     if (body.data && typeof body.data === 'object' && !/^(scan_|att_mark|worker_enroll)/.test(body.action)) { __codeHit = scanCodeAttempt(body.data, 0); body = Object.assign({}, body, { data: JSON.parse(JSON.stringify(body.data)) }); cleanInput(body.data, 0); }
     body.__codeHit = __codeHit; body.__shotPhoto = __tp.photo;
     db.returns = db.returns || [];
-    const snap = new Map((db.products || []).map(p => [p.id, { stock: num(p.stock), shop: shopOf(p) }]));
+    const snap = new Map((db.products || []).map(p => [p.id, { stock: num(p.stock), shop: shopOf(p), cost: int(p.cost_price) }]));
     db._shopSet = {};
     try {
       res = opts.field || FIELD_ACTIONS.includes(body.action) ? fieldHandle(db, body) : handle(db, body);
@@ -3196,6 +3237,7 @@ const MockServer = (() => {
       if (res && res._img) { const src = await photoImg(res._img); if (!src) throw E('NOT_FOUND', 'Foto tidak ditemukan'); res = { photo_id: res.photo_id, mime: (src.match(/^data:([^;,]+)/) || [])[1] || 'image/jpeg', data_url: src }; }
       const role = db._role || (db.users.find(x => x.name.toLowerCase() === String(body.user || '').toLowerCase() && x.pin_hash === body.pin_hash) || {}).role;
       normShop(db, snap);
+      logCosts(db, snap, body, res); // v86: every change of a cost, whatever caused it
       if (res && res.product && res.product.id != null && ['change_price', 'stock_adjust', 'set_repack', 'decide_approval'].includes(body.action)) res.product = prodOut(res.product);
       const dirty = db._dirty; ['_dirty', '_role', '_shopSet', '_saveErr'].forEach(k => delete db[k]);
       if (!READ_ONLY.includes(body.action) || dirty) save(db);
