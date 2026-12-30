@@ -90,7 +90,8 @@ test('the manager sees "Tunai dari laci" (with its photo); a note paid in full f
   await page.setViewportSize({ width: 375, height: 800 });
   await expect(page.locator(`#pu-hist tr[data-no="${b}"] [data-dp="ongkir"]`)).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-  await page.locator(`#pu-hist tr[data-no="${a}"] [data-dp="barang"]`).scrollIntoViewIfNeeded();
+  // the list is asked for twice (the language, then the page): the second answer may replace the row while it is being scrolled to
+  await expect(() => page.locator(`#pu-hist tr[data-no="${a}"] [data-dp="barang"]`).scrollIntoViewIfNeeded({ timeout: 2000 })).toPass({ timeout: 10000 });
   await page.evaluate(() => document.querySelectorAll('#toasts .toast').forEach(x => x.remove()));
   await page.screenshot({ path: path.join(SHOTS, 'phone-v68-goodsin-history-ar.png') });
 });
