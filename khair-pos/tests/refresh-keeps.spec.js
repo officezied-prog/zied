@@ -40,3 +40,48 @@ test('a refresh that arrives while a button is pressed waits for the finger: the
   await expect(page.locator('#att-editor #aw-name')).toHaveValue('Joko Angkut');
   expect(await redrawn).toBe(true);
 });
+
+test('another person opens the app on this device: never the last one\'s approvals, not even before his own have come', async ({ page }) => {
+  await login(page, 'Jihan', '2222', '', { stay: true });
+  await page.evaluate(() => api('propose_payment', { items: [{ supplier: 'PT Kurma Nusantara', amount: 250000 }, { supplier: 'CV Buah Segar', amount: 100000 }] }));
+  await nav(page, 'approvals');
+  const card = page.locator('.apr-card[data-kind="pay_plan"]');
+  await expect(card).toBeVisible();
+  await expect(card.locator('[data-pp-item]').first()).toBeDisabled(); // the owner's to decide
+  // the owner's own list comes late, and an answer to the manager comes in after his login
+  await page.evaluate(() => {
+    const rq = MockServer.request.bind(MockServer);
+    MockServer.request = async (b, o) => { const r = await rq(b, o); if (b.action === 'list_approvals') await new Promise(z => setTimeout(z, 1500)); return r; };
+    pollApprovals();
+  });
+  await page.click('#tb-lock');
+  await page.click('[data-act="login-user"][data-name="Pemilik"]');
+  for (const d of '1234') await page.click(`[data-act="pin-key"][data-k="${d}"]`);
+  await page.click('[data-act="pin-key"][data-k="ok"]');
+  await expect(page.locator('#app')).toBeVisible();
+  await page.evaluate(() => { window.SEEN = []; go('approvals'); const look = () => { document.querySelectorAll('[data-pp-item]').forEach(x => SEEN.push(x.disabled + ',' + x.checked)); if (!window.STOP) requestAnimationFrame(look); }; look(); });
+  await expect(card.locator('[data-pp-item]').first()).toBeEnabled();
+  expect(await page.evaluate(() => { window.STOP = true; return [...new Set(SEEN)]; })).toEqual(['false,true']); // only his own list, ticked, his to change
+});
+
+test('a list asked for before a decision comes in after it: the decided card does not come back', async ({ page }) => {
+  await login(page, 'Jihan', '2222', '', { stay: true });
+  await page.evaluate(() => api('propose_payment', { items: [{ supplier: 'PT Kurma Nusantara', amount: 250000 }] }));
+  await switchUser(page, 'Pemilik', '1234');
+  await nav(page, 'approvals');
+  const card = page.locator('.apr-card[data-kind="pay_plan"]');
+  await expect(card.locator('[data-pp-item]')).toBeEnabled();
+  await page.waitForTimeout(400); // the login's own lists have come
+  await page.evaluate(() => {
+    const rq = MockServer.request.bind(MockServer);
+    MockServer.request = async (b, o) => { const r = await rq(b, o); if (b.action === 'list_approvals') await new Promise(z => setTimeout(z, 1200)); return r; };
+    window.LATE = pollApprovals();
+  });
+  await page.waitForTimeout(300);
+  await card.locator('[data-act="apr-decide"][data-d="approved"]').click();
+  await expect(card).toHaveCount(0);
+  await page.evaluate(() => LATE);
+  await expect(card).toHaveCount(0);
+  await page.evaluate(() => pollApprovals()); // the next one is taken again
+  expect(await page.evaluate(() => AP.from === AP.n && AP.loaded)).toBe(true);
+});

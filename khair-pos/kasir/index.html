@@ -974,7 +974,7 @@ function startSession(user, role, hash, offline, opts = {}) {
   S.user = user; S.role = role; S.pin_hash = hash; S.lastActivity = Date.now(); S.viaMaster = !!opts.viaMaster;
   KS.set('session', { user, role }); SESS.set({ user, role, pin_hash: hash, via: S.viaMaster }); store.set('last_user', user);
   L.pin = ''; L.busy = false;
-  if (!sameUser) { S.view = 'sell'; AP.list = []; AP.count = 0; AP.seen = null; S.cart = null; }
+  if (!sameUser) { S.view = 'sell'; AP.list = []; AP.count = 0; AP.seen = null; AP.from = AP.n + 1; S.cart = null; }
   enterApp(offline);
 }
 async function enterApp(offline) {
@@ -1013,7 +1013,7 @@ function forceRelogin(e) {
 }
 function logout() {
   S.pin_hash = ''; S.user = ''; S.role = ''; S.inApp = false; S.shift = null; S.cart = null; KS.del('session'); SESS.del();
-  L.sel = ''; AP.list = []; AP.count = 0;
+  L.sel = ''; AP.list = []; AP.count = 0; AP.from = AP.n + 1;
   try { if (window.KChatUI) KChatUI.stop(); } catch (e) { }
   showLogin('users');
 }
@@ -4808,7 +4808,8 @@ function drawMyRequests(el) {
 }
 
 /* ========== Approvals inbox (manager / owner) ========== */
-const AP = { list: [], count: 0, seen: null };
+// v87: an answer asked for before the last decision (or by the last person, or before a newer one) is old: it brought a decided card back
+const AP = { list: [], count: 0, seen: null, n: 0, from: 0 };
 function updateApprovalBadge() {
   const b = $('#tb-appr'); if (!b) return;
   b.hidden = !isApprover() || !S.inApp;
@@ -4819,7 +4820,9 @@ function updateApprovalBadge() {
 async function pollApprovals() {
   if (!isApprover() || !S.inApp || !S.pin_hash || $('#app').hidden) return;
   try {
-    const r = await api('list_approvals');
+    const n = ++AP.n, r = await api('list_approvals');
+    if (n < AP.from) return;
+    AP.from = n;
     // an agreement I proposed waits for the other party: not in my inbox
     const list = (r.approvals || []).filter(a => (!a.status || a.status === 'pending') && !(['kesepakatan', 'buka_kas'].includes(a.kind) && String(a.cashier || '').toLowerCase() === String(S.user || '').toLowerCase()));
     const fresh = AP.seen ? list.filter(a => !AP.seen.has(a.request_id)) : [];
@@ -4972,6 +4975,7 @@ async function decideApproval(id, decision, btn) {
     if (ap.kind === 'product_new' && decision === 'approved' && card) data.prices = newProdPrices(card);
     if (ap.kind === 'repack' && decision === 'approved' && card) Object.assign(data, repackCardQty(card)); // v38: the quantities as corrected on the card
     const r = await api('decide_approval', data);
+    AP.from = AP.n + 1;
     AP.list = AP.list.filter(a => a.request_id !== id); AP.count = AP.list.length;
     updateApprovalBadge();
     const box = $('#apr-inbox'); if (box) drawInbox(box.closest('.modal-bg'));

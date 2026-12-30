@@ -751,9 +751,18 @@ function showKasirRedirect(user, role = 'kasir') {
   clearTimeout(showKasirRedirect.timer);
   showKasirRedirect.timer = setTimeout(() => { location.href = A.url; }, 2000);
 }
+/** v87: another person opens the app on this device: he never sees the last one's approvals, sales or stock numbers, not even until his
+ *  own arrive (the owner saw the manager's list, a payment plan he could not tick, for a moment after his PIN). */
+function forgetUser() {
+  Object.assign(AP, { list: [], count: 0, seen: null, loaded: false, mine: [], kept: null, from: AP.n + 1 });
+  const box = $('#apr-list'); if (box) box.innerHTML = '';
+  Object.keys(salesCache).forEach(k => delete salesCache[k]);
+  IV.data = IV.h.list = HMC.last = null; IV.cache = {}; ACTV.data = null;
+}
 function startSession(user, role, hash, offline, viaMaster) {
   if (role === 'kasir' || role === 'sales') { store.set('last_user', user); showKasirRedirect(user, role); return; }
   const sameUser = S.user === user;
+  if (!sameUser) forgetUser();
   S.user = user; S.role = role; S.pin_hash = hash; S.lastActivity = Date.now(); S.viaMaster = !!viaMaster;
   sessSet(user, role, hash, S.viaMaster); store.set('last_user', user);
   L.pin = ''; L.busy = false;
@@ -2218,7 +2227,8 @@ function openWaiting(ap) {
 }
 
 /* ========== Approvals inbox (owner / manager; v29: accountant for the shared mgr_akuntan requests) ========== */
-const AP = { list: [], count: 0, seen: null, loaded: false };
+// v87: an answer asked for before the last decision (or by the last person, or before a newer one) is old: it brought a decided card back
+const AP = { list: [], count: 0, seen: null, loaded: false, n: 0, from: 0 };
 function updateApprovalBadge() {
   const b = $('#tb-appr'); if (!b) return;
   b.hidden = !canAudit() || !S.inApp;
@@ -2228,7 +2238,9 @@ function updateApprovalBadge() {
 async function pollApprovals() {
   if (!canAudit() || !S.inApp || !S.pin_hash || $('#app').hidden) return;
   try {
-    const r = await api('list_approvals');
+    const n = ++AP.n, r = await api('list_approvals');
+    if (n < AP.from) return;
+    AP.from = n;
     if (r.usage) setD1Usage(r.usage);
     // an agreement is shown only to the other party (owner proposal → manager; manager proposal → owner)
     const list = (r.approvals || []).filter(a => (!a.status || a.status === 'pending') && (a.kind !== 'kesepakatan' || (String(a.cashier).toLowerCase() !== String(S.user).toLowerCase() && a.approver_role === S.role)));
@@ -2444,6 +2456,7 @@ async function decideApproval(id, decision, btn) {
     }
     if (ap.kind === 'repack' && decision === 'approved' && card) Object.assign(data, repackCardQty(card)); // v38: the quantities as corrected on the card
     const r = await api('decide_approval', data);
+    AP.from = AP.n + 1;
     AP.list = AP.list.filter(a => a.request_id !== id); AP.count = AP.list.length;
     updateApprovalBadge(); renderShell(); drawApprovals();
     toast(decision === 'approved' ? t('apr.done_ok', { id }) : t('apr.done_rej', { id }), decision === 'approved' ? 'ok' : 'warn');
